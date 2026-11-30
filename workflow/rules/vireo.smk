@@ -88,7 +88,11 @@ rule vireo:
         # cells and mislabels them (the "suspect" recoveries). The ungenotyped
         # by-elimination donor is instead recovered from souporcell's de-novo
         # clustering + vireoSNP downstream (see hierarchical_consensus.py).
-        n=$(bcftools query -l {input.donor_vcf} | wc -l)
+        # Counted from the donor file's #CHROM line (the columns after FORMAT, the
+        # samples bcftools query -l would list): the vireo image has no bcftools,
+        # and subset_vcf writes plain text. A header with no sample has no FORMAT
+        # column either, so it counts 0; a file with no #CHROM line fails the rule.
+        n=$(awk -F'\\t' '$1 == "#CHROM" {{ print (NF > 9 ? NF - 9 : 0); found = 1; exit }} END {{ exit !found }}' {input.donor_vcf})
         cmd="vireo --cellData=$cell_data \
             --donorFile={input.donor_vcf} \
             --nDonor=$n \
