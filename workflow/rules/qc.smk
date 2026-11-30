@@ -188,3 +188,47 @@ rule qc_calls:
 QC_TABLES.append(
     {"name": "calls.demux.tsv.gz", "rule": "qc_calls", "domain": "predemux_cells"}
 )
+
+
+# ----------------------------------
+# clusters.demux.tsv: every souporcell cluster of both solves
+# ----------------------------------
+# One row per cluster each souporcell solve was asked for (0 to k-1), an empty
+# cluster included: troublet's counts and vireo's calls of the cluster's
+# singlets. For the solve that feeds Demuxafy's vote and the cluster names,
+# also the three names the cluster has been given (the consensus's, annotate.py's
+# and Demuxafy's) and the share of its singlets whose vireo best donor is each
+# name. The solve labels are the names of the two souporcell inputs, listed in
+# params.solves with that solve first; the script reads no solve from a path.
+# Every input is a file a finished run keeps. The dictionary is ancient(): a
+# table added to it by another rule does not re-run this one.
+rule qc_clusters:
+    input:
+        known_genotypes=rules.souporcell_troublet.output.clusters,
+        de_novo=rules.souporcell_troublet_known.output.clusters,
+        vireo=rules.relabel_vireo.output.donor_ids,
+        consensus=rules.hierarchical_consensus.output.hier,
+        cluster_map=rules.hierarchical_consensus.output.clusters,
+        annotate_matched=rules.vireosnp.output.scores_matched,
+        annotate_full=rules.vireosnp.output.scores_full,
+        annotate_final=rules.vireosnp.output.final_sample_cluster_mappings,
+        delivered=rules.wrangle_demuxafy_assignments.output.sample_barcode_assignments,
+        samples=config["deps"]["samples"],
+        dictionary=ancient(QC_DICTIONARY),
+    output:
+        table=qc_path("clusters.demux.tsv"),
+    log:
+        logs / "qc/{capture_id}/qc_clusters.log",
+    container:
+        config["containers"]["vireosnp"]
+    params:
+        solves=["known_genotypes", "de_novo"],
+        # The number of clusters both solves were asked for, from the same function.
+        k=get_number_of_samples_in_capture_pool,
+    script:
+        "../scripts/qc_clusters.py"
+
+
+QC_TABLES.append(
+    {"name": "clusters.demux.tsv", "rule": "qc_clusters", "domain": "clusters"}
+)
