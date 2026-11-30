@@ -13,6 +13,17 @@ logs = Path(config["outs"]["logs"])
 report_dir = Path(config["outs"].get("reports", str(out_dir / "report")))
 
 
+# A capture id is one path component. Without this, a wildcard matches across
+# "/", so a first-run rule's pattern (souporcell/{capture_id}/clusters.tsv) also
+# matches the second run's file (souporcell/<capture>/known/clusters.tsv, with
+# capture_id read as "<capture>/known"). Each file under known/ then has two
+# candidate rules, and which one Snakemake keeps can differ between two
+# invocations on the same folder: where the file already exists, the rule that
+# makes it is sometimes left out of the plan.
+wildcard_constraints:
+    capture_id="[^/]+",
+
+
 include: "rules/common.smk"
 include: "rules/preflight.smk"
 include: "rules/split.smk"
