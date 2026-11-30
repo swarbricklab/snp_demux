@@ -1,3 +1,4 @@
+import importlib.util
 import math
 import pandas as pd
 from pathlib import Path
@@ -129,10 +130,32 @@ if SOUPORCELL_DENOVO_RESTARTS % SOUPORCELL_DENOVO_THREADS:
         )
     )
 
-samples = pd.read_csv(config["deps"]["samples"], dtype=str, index_col="sample_id")
+# --- sample sheet ------------------------------------------------------------
+# scripts/sample_sheet.py reads samples.csv with every id as text and checks it.
+# It is loaded by path so the unit tests import the same code.
+_sheet_spec = importlib.util.spec_from_file_location(
+    "sample_sheet", Path(workflow.basedir) / "scripts" / "sample_sheet.py"
+)
+sample_sheet = importlib.util.module_from_spec(_sheet_spec)
+_sheet_spec.loader.exec_module(sample_sheet)
+
+samples = sample_sheet.read_sheet(config["deps"]["samples"])
+# read_sheet gives an empty sample_id cell as a missing value (NaN). This keeps
+# the index all text by writing it as "nan"; every other sample_id is text
+# already.
 samples.index = samples.index.astype(str)
 captures = pd.read_csv(config["deps"]["captures"], dtype=str, index_col="capture_id")
 captures.index = captures.index.astype(str)
+
+# A capture lists each donor once. snp_demux calls a cell's donor and then
+# writes the cell under that donor's sample_id (wrangle_assignments.R). With two
+# samples of one donor in a capture, every cell of the donor would go to the
+# first sample with no message, so the run stops here, before any job is built.
+_sheet_rows = sample_sheet.sheet_rows(samples)
+try:
+    sample_sheet.check_distinct_donors(_sheet_rows, config["deps"]["samples"])
+except ValueError as e:
+    raise WorkflowError(str(e))
 
 # --- sc_pileup integration -------------------------------------------------
 # Per-cell REF/ALT pileups are produced upstream by the sc_pileup module and
@@ -248,9 +271,12 @@ def get_donors_in_capture(wildcards):
 
 def get_number_of_samples_in_capture_pool(wildcards):
     """
-    Return the number of samples in wildcards.capture_id
+    Return the number of clusters to look for in wildcards.capture_id: the
+    distinct donors the sheet lists for it. A donor the panel has no genotype
+    for counts too, since souporcell gives it a cluster of its own. The sheet
+    check above makes this the capture's row count.
     """
-    return len(samples.loc[samples["capture_id"] == wildcards.capture_id])
+    return len(sample_sheet.roster_donors(_sheet_rows, wildcards.capture_id))
 
 
 def get_samples_in_capture(wildcards):
