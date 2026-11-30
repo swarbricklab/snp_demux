@@ -295,7 +295,7 @@ The DAG is large — well over a hundred jobs per capture — so build it on a c
 After `snakemake` finishes, `run_mod.sh` does two clean-up steps:
 
 1. Deletes the empty placeholder PNGs that `relabel_vireo` creates to trigger downstream rules when a capture has no unknown genotypes.
-2. Appends the per-rule logs to `<outs.logs>.tar.gz` and removes the directory. This workflow produces tens of thousands of small log files, which is a real problem on a shared filesystem with an inode quota. The archive is appended to, not recreated, so an incremental run keeps the logs of every capture run previously.
+2. Appends the per-rule logs to `<outs.logs>.tar.gz` and removes the directory. This workflow produces tens of thousands of small log files, which is a real problem on a shared filesystem with an inode quota. The archive is appended to, not recreated, so an incremental run keeps the logs of every capture run previously. The logs of vireo, souporcell and troublet are also copied beside their outputs (see [Outputs](#outputs)), so they stay readable.
 
 ## Outputs
 
@@ -304,8 +304,15 @@ After `snakemake` finishes, `run_mod.sh` does two clean-up steps:
   demuxlet/<capture_id>/          per-method results
   freemuxlet/<capture_id>/
   souporcell/<capture_id>/
+    clusters_tmp.tsv              souporcell's own best cluster and per-cluster log-probabilities, before troublet
+    souporcell.log                copy of souporcell's log
+    troublet.log                  copy of troublet's log: the cells it removed as doublets, round by round
+    known/                        the second, de novo run: its clusters.tsv and the same three files
   souporcell/annotation/vireosnp/<capture_id>/
   vireo/<capture_id>/
+    vireo_log.txt                 copy of vireo's _log.txt: the fit's logLik and allele-ratio (theta) parameters
+    vireo_console.log             copy of vireo's console output: sites matched to the donor file, donor sizes
+    sample_map.tsv                vireo's relabel map; 0 bytes when no donor is relabelled
     ambient_stats.csv             ambient RNA fraction, binned
     ambient_summary.csv
     ambient_plot.png

@@ -64,6 +64,12 @@ rule vireo:
         prop_ambient=temp(out_dir / "vireo/tmp/{capture_id}/prop_ambient.tsv"),
         summary=temp(out_dir / "vireo/tmp/{capture_id}/summary.tsv"),
         vcf=temp(out_dir / "vireo/tmp/{capture_id}/GT_donors.vireo.vcf.gz"),  # only for unknown genotypes
+        # Kept copies of the two logs below (run_mod.sh archives the log folder
+        # and deletes it): _log.txt holds the fit's logLik and the allele-ratio
+        # (theta) parameters, the console log the matched sites and donor sizes.
+        # Not requested by rule all, as for souporcell's kept files.
+        vireo_log=out_dir / "vireo/{capture_id}/vireo_log.txt",
+        vireo_console=out_dir / "vireo/{capture_id}/vireo_console.log",
     log:
         console=logs / "vireo/{capture_id}.console.log",
         vireo=logs / "vireo/{capture_id}_log.txt",
@@ -123,6 +129,10 @@ rule vireo:
         [ -f {output.fig_input} ] || touch {output.fig_input}
         [ -f {output.vcf} ] || touch {output.vcf}
         [ -f {output.fig_est} ] || touch {output.fig_est}
+
+        # Keep the logs beside the outputs, after vireo has run.
+        cp {log.vireo} {output.vireo_log}
+        cp {log.console} {output.vireo_console}
         """
 
 
@@ -142,7 +152,10 @@ rule relabel_vireo:
         summary=rules.vireo.output.summary,
     output:
         donor_ids=out_dir / "vireo/{capture_id}/donor_ids.tsv",
-        sample_map=temp(out_dir / "vireo/{capture_id}/sample_map.tsv"),
+        # Kept. relabel_vireo.R writes it empty when no donor id in vireo's
+        # donor_ids.tsv starts with "donor"; otherwise it lists each vireo donor
+        # id with the id it is relabelled to.
+        sample_map=out_dir / "vireo/{capture_id}/sample_map.tsv",
         prob_doublet=out_dir / "vireo/{capture_id}/prob_doublet.tsv.gz",
         prob_singlet=out_dir / "vireo/{capture_id}/prob_singlet.tsv.gz",
         prop_ambient=out_dir / "vireo/{capture_id}/prop_ambient.tsv",

@@ -6,6 +6,15 @@
 # --known_genotypes MUST be sc_pileup's variants.vcf (the covered subset the
 # matrices were built on) so its rows align with alt.mtx/ref.mtx;
 # --known_genotypes_sample_names restricts to the pool's donors.
+#
+# Kept beside the outputs: clusters_tmp.tsv (souporcell's own best cluster and
+# one log-probability per cluster, before troublet; no header) and a copy of
+# each rule's log (run_mod.sh archives the log folder and deletes it). The
+# troublet log is the only record of its removal rounds. Each copy is the last
+# shell line, after the tool, so the tool's exit status still fails the rule.
+# rule all does not request these files: they are outputs of jobs every run
+# already has, so a fresh run writes them, and an older output tree is not sent
+# back to the tools only to make them.
 
 SOUPORCELL_CONTAINER = config["containers"]["souporcell"]
 
@@ -17,7 +26,8 @@ rule souporcell_cluster:
         barcodes=pileup_path("souporcell", "barcodes.tsv"),
         variants=pileup_path("souporcell", "variants.vcf"),
     output:
-        clusters_tmp=temp(out_dir / "souporcell/{capture_id}/clusters_tmp.tsv"),
+        clusters_tmp=out_dir / "souporcell/{capture_id}/clusters_tmp.tsv",
+        log_copy=out_dir / "souporcell/{capture_id}/souporcell.log",
     log:
         logs / "souporcell/{capture_id}/cluster.log",
     container:
@@ -70,6 +80,7 @@ rule souporcell_cluster:
             --restarts 1 --min_ref {params.min_ref} --min_alt {params.min_alt} --threads 1 \
             --known_genotypes {input.variants} --known_genotypes_sample_names $names \
             >{output.clusters_tmp} 2>>{log}
+        cp {log} {output.log_copy}
         """
 
 
@@ -80,6 +91,7 @@ rule souporcell_troublet:
         clusters_tmp=rules.souporcell_cluster.output.clusters_tmp,
     output:
         clusters=out_dir / "souporcell/{capture_id}/clusters.tsv",
+        log_copy=out_dir / "souporcell/{capture_id}/troublet.log",
     log:
         logs / "souporcell/{capture_id}/troublet.log",
     container:
@@ -88,6 +100,7 @@ rule souporcell_troublet:
         """
         /opt/souporcell/troublet/target/release/troublet --alts {input.alt} --refs {input.ref} --clusters {input.clusters_tmp} \
             >{output.clusters} 2>{log}
+        cp {log} {output.log_copy}
         """
 
 
@@ -138,7 +151,8 @@ rule souporcell_cluster_known:
         ref=pileup_path("souporcell", "ref.mtx"),
         barcodes=pileup_path("souporcell", "barcodes.tsv"),
     output:
-        clusters_tmp=temp(out_dir / "souporcell/{capture_id}/known/clusters_tmp.tsv"),
+        clusters_tmp=out_dir / "souporcell/{capture_id}/known/clusters_tmp.tsv",
+        log_copy=out_dir / "souporcell/{capture_id}/known/souporcell.log",
     log:
         logs / "souporcell/{capture_id}/known/cluster.log",
     container:
@@ -163,6 +177,7 @@ rule souporcell_cluster_known:
             --restarts {params.restarts} --min_ref {params.min_ref} --min_alt {params.min_alt} \
             --threads {params.threads} --seed {params.seed} \
             >{output.clusters_tmp} 2>{log}
+        cp {log} {output.log_copy}
         """
 
 
@@ -173,6 +188,7 @@ rule souporcell_troublet_known:
         clusters_tmp=rules.souporcell_cluster_known.output.clusters_tmp,
     output:
         clusters=out_dir / "souporcell/{capture_id}/known/clusters.tsv",
+        log_copy=out_dir / "souporcell/{capture_id}/known/troublet.log",
     log:
         logs / "souporcell/{capture_id}/known/troublet.log",
     container:
@@ -181,6 +197,7 @@ rule souporcell_troublet_known:
         """
         /opt/souporcell/troublet/target/release/troublet --alts {input.alt} --refs {input.ref} --clusters {input.clusters_tmp} \
             >{output.clusters} 2>{log}
+        cp {log} {output.log_copy}
         """
 
 
