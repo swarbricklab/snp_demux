@@ -112,7 +112,7 @@ Then:
 - A missing or inapplicable value is the empty string. A status column says why, one per group of columns with a common source. These words are refused as a value: `NA`, `N/A`, `<NA>`, `nan`, `NaN`, `NAN`, `NaT`, `None`, `null` and `NULL`. The list is matched with its case by choice, since an id may be `na` or `none`.
 - A column whose name ends in `_raw` copies a tool's or a file's value unchanged, and keeps a literal `NA` the tool wrote.
 - A `bool` is `true` or `false`. A column named `n_...` is a count, a non-negative integer. A column named `share_...` is a proportion from 0 to 1, never a percentage.
-- A computed float is written with six significant figures (`%.6g`). A value copied from a tool keeps the tool's text.
+- A computed float is written with six significant figures (`%.6g`). A value copied from a tool keeps the tool's text. A sum of a tool's printed values is the exception: it is computed exactly and written with at most 12 significant digits, cut toward zero, so a written sum is never on the other side of a 12-digit cut (such as 0.9) from the exact one.
 - A pair of ids without an order, such as the two donors of a doublet, sits in two columns, `<name>_id_1` and `<name>_id_2`, sorted by code point. A pair with one id known writes it in `_1`.
 
 **Checks:** `workflow/scripts/qc_tables.py` writes the tables and checks them against the dictionary. The writer applies the check's own rules to every cell before it writes, so a table it writes passes the check:
@@ -161,6 +161,33 @@ The singlet call is read from `cell_assignment.tsv` alone, and Demuxafy's combin
 | `delivered_status`, `delivered_source_status` | `doublet`, `ok` |
 
 vireo left the cell unassigned and troublet called it a singlet of cluster 4, whose cells the consensus names `D03`. In Demuxafy's table neither method's column holds a singlet for it, and the combined droplet type has two states only, so it is `doublet`. `cell_assignment.tsv` writes the barcode as a doublet, its droplet type, with no sample.
+
+### `calls.demux.tsv.gz`
+
+**Path:** `<outs.qc>/<capture_id>/calls.demux.tsv.gz`, written by the rule `qc_calls` (`workflow/scripts/qc_calls.py`). One row per barcode, method and solve; the key is `capture_id`, `barcode`, `demux_method`, `solve`.
+
+The table holds each method's own call, as the method wrote it, with the evidence behind it. The six call fields carry the prefix `method_` (`method_status_raw`, `method_status`, `method_donor_id`, `method_cluster_id`, `method_unassigned_reason`, `method_delivered_status`), so the table shares no column outside the join key with `cells.demux.tsv.gz`, whose `status` and `donor_id` are the consensus's. A method's columns are empty on another method's rows.
+
+**vireo's rows** (`demux_method` `vireo`, `solve` `known_genotypes`; vireo always runs with as many donors as its donor file holds) read `donor_ids.tsv`, `prob_singlet.tsv.gz` and `prob_doublet.tsv.gz`:
+
+- `method_status_raw` copies vireo's `donor_id` field, and `method_status` reads it as `singlet`, `doublet` or `unassigned`. The call is copied, never re-derived.
+- `prob_doublet_max` is vireo's `prob_doublet`, the largest single pair. vireo calls a doublet when one pair reaches 0.9, so a barcode whose pair mass is spread over several pairs is `unassigned` however large the sum. `prob_doublet_sum` adds every pair, and `method_unassigned_reason` `pairs_split` marks a sum of 0.9 or more with no pair at 0.9. The other causes are listed in the dictionary, tested in order.
+- Pairs are rebuilt by position: value column k of `prob_doublet.tsv.gz` is the k-th pair of `itertools.combinations` of the donor order in the header of `prob_singlet.tsv.gz`. vireoSNP 0.5.7 names the pairs from permutations, so `pair_raw` (vireo's `best_doublet`, as written) names another pair than the largest for most barcodes. `pair_donor_id_1` and `pair_donor_id_2` are right under both header forms.
+- vireo prints posteriors with three significant figures, so one printed value is within 0.0005 of vireo's own and a sum within 0.005. The sums are computed exactly from the printed values and written with at most 12 significant digits, cut toward zero, and the causes of `unassigned` are tested in the same exact decimals.
+- The posteriors are moved by vireo's doublet prior (barcodes / 100,000, at most 0.5), so they do not compare across captures of different size. `llr_doublet` (`doublet_logLikRatio`) carries no prior; it grows with the barcode's depth.
+
+**Columns not filled yet.** The souporcell columns and the two delivered columns (`method_delivered_status`, `delivered_recode`) are declared and empty on every row.
+
+**Worked example**, on made-up ids. vireo's donor order is `C`, `A`, `B`, `D`, and a barcode's pair columns 0 to 5 hold 4.00e-01, 0, 0, 5.50e-01, 0, 0. Column 0 is the pair (C, A) and column 3 the pair (A, B), so the largest pair is (A, B) at 0.55 and the second (A, C) at 0.40; vireoSNP 0.5.7 writes `best_doublet` `A,C`. No pair reaches 0.9, so vireo writes `unassigned`:
+
+| Column | Value |
+|---|---|
+| `method_status_raw`, `method_status` | `unassigned`, `unassigned` |
+| `prob_doublet_max`, `prob_doublet_second`, `prob_doublet_sum` | 5.50e-01, 4.00e-01, 0.95 |
+| `pair_raw` | `A,C` |
+| `pair_donor_id_1`, `pair_donor_id_2` | `A`, `B` |
+| `top_pairs_share_donor`, `pair_status` | `true`, `ok` |
+| `method_unassigned_reason` | `pairs_split` |
 
 ## `qc/<capture_id>/run.json`
 
