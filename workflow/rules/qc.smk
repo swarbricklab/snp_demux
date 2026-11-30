@@ -86,3 +86,55 @@ rule qc_run_record:
         on_mismatch=QC_ON_IDENTITY_MISMATCH,
     script:
         "../scripts/qc_run_record.py"
+
+
+# ----------------------------------
+# cells.demux: one row per barcode, the hierarchy's call beside the delivered one
+# ----------------------------------
+# Rows are the union of the consensus table, both pileup engines' barcode axes
+# and the delivered cell_assignment.tsv, with a flag per set. The delivered
+# columns are read under the reader contract named in scripts/qc_cells.py.
+# On a run folder made with the cluster map (hierarchical_clusters.tsv) and left
+# unchanged since, this rule is the only job planned. On a run made before the
+# map, Snakemake re-runs hierarchical_consensus first (a script, seconds); an
+# input edited after the run re-plans whatever reads it, as for any target.
+# Every input is a file a finished run keeps. The dictionary is ancient(): a
+# table added to it by another rule does not re-run this one.
+rule qc_cells:
+    input:
+        hier=rules.hierarchical_consensus.output.hier,
+        clusters=rules.hierarchical_consensus.output.clusters,
+        vireo=rules.relabel_vireo.output.donor_ids,
+        souporcell=rules.souporcell_troublet.output.clusters,
+        cellsnp_barcodes=pileup_path("cellsnp", "cellSNP.samples.tsv"),
+        vartrix_barcodes=pileup_path("souporcell", "barcodes.tsv"),
+        cell_assignment=rules.wrangle_demuxafy_assignments.output.cell_assignment,
+        sample_barcode_assignments=rules.wrangle_demuxafy_assignments.output.sample_barcode_assignments,
+        samples=config["deps"]["samples"],
+        dictionary=ancient(QC_DICTIONARY),
+    output:
+        table=qc_path("cells.demux.tsv.gz"),
+    log:
+        logs / "qc/{capture_id}/qc_cells.log",
+    container:
+        config["containers"]["vireosnp"]
+    script:
+        "../scripts/qc_cells.py"
+
+
+QC_TABLES.append(
+    {
+        "name": "cells.demux.tsv.gz",
+        "rule": "qc_cells",
+        "domain": "predemux_cells",
+        # Copied into run.json: the reader the delivered columns are read as.
+        # It repeats READER_CONTRACT of scripts/qc_cells.py, and a unit test
+        # keeps the two equal.
+        "reader_contract": {
+            "repository": "swarbricklab/mkobj",
+            "path": "workflow/scripts/capture_io.py",
+            "function": "load_assignments",
+            "commit": "c581988d000950844f751bae266777a4128e57be",
+        },
+    }
+)
