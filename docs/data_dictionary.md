@@ -2,7 +2,7 @@
 
 Column definitions for snp_demux outputs that other pipelines consume.
 
-General conventions:
+General conventions of the tables outside `qc/` (the tables under `qc/` follow [their own rules](#tables-under-qc)):
 - Missing values are written as `NA`.
 - Derived floats are rounded to 6 decimal places.
 - Sample ids are often bare digits, so read every id column as a string. A reader that infers types will read `007` as `7`.
@@ -80,3 +80,46 @@ Then:
 - `doublet_rate_total_sd = sqrt(0.06 × 0.94 / 10000) / 0.75 ≈ 0.003166`.
 - On a standard chip (`loading_rate_per_1k_cells = 0.008`): `doublet_rate_loading = 10000 / 1000 × 0.008 = 0.08`, so `doublet_rate_vs_loading = 1.0` and `doublet_rate_fallback` is empty.
 - On an HT chip (`0.004`), `doublet_rate_loading = 0.04` and `doublet_rate_vs_loading = 2.0`.
+
+## Tables under `qc/`
+
+**Paths:** `<outs.qc>/<capture_id>/<file>` for a table of one capture, and `<outs.qc>/<file>` for a cohort roll-up, which stacks the capture tables. `outs.qc` defaults to `<outs.root>/qc`.
+
+**The column dictionary is the authority.** `workflow/schemas/qc_columns.tsv` has one row per table and column, in the table's column order. Each table's columns, key, types and definitions are read from it. Its columns:
+
+| column | meaning |
+|---|---|
+| `table` | The table: its file name without `.tsv` or `.tsv.gz`. |
+| `column` | The column name. |
+| `key_position` | 1, 2, 3, ... for the key columns in order; empty for the others. No two key columns share a position. |
+| `type` | `id`, `int`, `float`, `bool` or `category`. A reader casts from it, so an `id` such as `0093` stays text. |
+| `unit` | The unit the value describes, such as `cell`, `cluster` or `capture`. |
+| `numerator`, `denominator` | For a count or a share: what is counted, and over which set. |
+| `blind_to` | What the value cannot see. |
+| `written_by` | The rule that writes the column. |
+| `definition` | One sentence. |
+| `values` | For a `category`, the allowed words, separated by `\|`. Every category declares them; a column whose words are not a closed list is an `id`, a verbatim `_raw` column among them. |
+| `location` | Where the table is written: `capture`, `cohort` or `capture\|cohort`. The same on every row of a table. |
+| `presence` | `required` (every run writes the table) or `optional` (a setting turns it on). The same on every row of a table. |
+
+**File names:** `<unit>.demux.tsv[.gz]`, such as `clusters.demux.tsv` for a table of clusters. A second table on the same key takes a topic after the module: `<unit>.demux.<topic>.tsv[.gz]`.
+
+**Rules:**
+- Tab-separated, UTF-8, `\n` line ends and a header row. No cell holds a tab, a line break or another character below U+0020, nor U+0085, U+2028 or U+2029, on which some readers break a line. A large table is gzipped with `mtime` 0 and no file name in its header, so a rerun on the same inputs writes the same bytes. The digest of record of a `.tsv.gz` table is of its decompressed content, since the compressed bytes can differ between zlib builds.
+- One row per key. The key columns come first, with `capture_id` as column 1 in a table that has it. Their positions are 1, 2, 3 and so on, each held by one column, and every key part is filled in every row. No key is written twice.
+- Rows are sorted by the key. An `id` or `category` key part sorts by code point, the byte order of UTF-8, so `10` comes before `2`. An `int` key part sorts as a number.
+- Identifiers are text. They are never cast to a number, split or pattern-matched, so a leading zero survives.
+- A missing or inapplicable value is the empty string. A status column says why, one per group of columns with a common source. These words are refused as a value: `NA`, `N/A`, `<NA>`, `nan`, `NaN`, `NAN`, `NaT`, `None`, `null` and `NULL`. The list is matched with its case by choice, since an id may be `na` or `none`.
+- A column whose name ends in `_raw` copies a tool's or a file's value unchanged, and keeps a literal `NA` the tool wrote.
+- A `bool` is `true` or `false`. A column named `n_...` is a count, a non-negative integer. A column named `share_...` is a proportion from 0 to 1, never a percentage.
+- A computed float is written with six significant figures (`%.6g`). A value copied from a tool keeps the tool's text.
+- A pair of ids without an order, such as the two donors of a doublet, sits in two columns, `<name>_id_1` and `<name>_id_2`, sorted by code point. A pair with one id known writes it in `_1`.
+
+**Checks:** `workflow/scripts/qc_tables.py` writes the tables and checks them against the dictionary. The writer applies the check's own rules to every cell before it writes, so a table it writes passes the check:
+
+```bash
+python workflow/scripts/qc_tables.py check --table clusters.demux <file>
+python workflow/scripts/qc_tables.py check-dir <outs.qc>
+```
+
+`check` also reads a `.tsv.gz` table's gzip header, which must hold no time stamp and no file name. `check-dir` checks every table file in the folder and its capture folders. It also reports a required table that is missing where its `location` puts it, and a file named like a table that the dictionary does not declare. Given the run's captures (`--capture`, once per capture), it reports any other folder as not a capture of this run and leaves it unchecked, and reports a named capture without a folder when a table is required per capture; without them, every folder is a capture. Both commands print one line per problem and exit 1 on any. `run_test.sh --check` runs `check-dir` on the test fixture's output, with the qc folder and the captures read from the test config, because the golden comparison skips files that the golden does not hold.

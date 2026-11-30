@@ -11,6 +11,11 @@ logs = Path(config["outs"]["logs"])
 # alongside its other published reports; defaults to keeping them under the
 # module's own output root.
 report_dir = Path(config["outs"].get("reports", str(out_dir / "report")))
+# Where the diagnostic tables are written: qc/<capture_id>/ per capture, cohort
+# roll-ups in qc/. Every table and column is declared in
+# workflow/schemas/qc_columns.tsv; workflow/scripts/qc_tables.py writes and
+# checks them. Defaults to <outs.root>/qc.
+qc_dir = Path(config["outs"].get("qc", str(out_dir / "qc")))
 
 
 # A capture id is one path component. Without this, a wildcard matches across

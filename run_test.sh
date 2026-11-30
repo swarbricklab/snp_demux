@@ -56,4 +56,24 @@ snakemake \
 if [[ "$check" == true ]]; then
     echo "=== comparing .tests/integration/results to the golden (.tests/integration/golden) ==="
     python3 "$HERE/.tests/integration/compare_golden.py" "$HERE/.tests/integration/golden" "$HERE/.tests/integration/results"
+    # The golden comparison skips files the golden does not hold, so the tables
+    # under qc/ are checked against the column dictionary here, and every table it
+    # marks required must exist in each capture's folder. The qc folder (outs.qc,
+    # else <outs.root>/qc) and the captures (deps.captures) come from the test
+    # config, with paths relative to this folder.
+    qc_lines=$(python3 -c '
+import csv, os, sys, yaml
+here, config = sys.argv[1], yaml.safe_load(open(sys.argv[2]))
+print(os.path.join(here, config["outs"].get("qc") or os.path.join(config["outs"]["root"], "qc")))
+with open(os.path.join(here, config["deps"]["captures"]), newline="") as handle:
+    print("\n".join(row["capture_id"].strip() for row in csv.DictReader(handle)))
+' "$HERE" "$HERE/config/test_config.yaml")
+    mapfile -t qc_and_captures <<<"$qc_lines"
+    capture_args=()
+    for capture in "${qc_and_captures[@]:1}"; do
+        if [[ -n "$capture" ]]; then capture_args+=(--capture "$capture"); fi
+    done
+    echo "=== checking ${qc_and_captures[0]} against workflow/schemas/qc_columns.tsv ==="
+    python3 "$HERE/workflow/scripts/qc_tables.py" check-dir ${capture_args[@]+"${capture_args[@]}"} \
+        "${qc_and_captures[0]}"
 fi

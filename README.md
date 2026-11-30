@@ -171,6 +171,7 @@ See [`config/template_config.yaml`](config/template_config.yaml) for a starting 
 | `outs.root` | Root for all data outputs |
 | `outs.logs` | Root for per-rule logs |
 | `outs.reports` | Optional. Where the HTML reports are written; defaults to `<outs.root>/report` |
+| `outs.qc` | Optional. Where the diagnostic tables are written: `<outs.qc>/<capture_id>/` per capture and cohort roll-ups in `<outs.qc>/`; defaults to `<outs.root>/qc` (see Diagnostic tables) |
 | `params.cellsnp_lite` | Legacy pileup thresholds; the pileup is now done upstream in sc_pileup, so these are unused here |
 | `params.demuxlet` | `coeff` and `offset` for the demuxlet doublet prior |
 | `params.demuxafy` | Correlation limits for matching souporcell and freemuxlet clusters to donors, and the agreement threshold for the consensus |
@@ -385,6 +386,12 @@ definitions, caveats and fallbacks.
 > reader left to infer types will read `sample_id` as numeric for some captures
 > and character for others, and the two then refuse to join. Always declare the
 > expected column types.
+
+### Diagnostic tables
+
+Diagnostic tables are written under `outs.qc`: one folder per capture, `<outs.qc>/<capture_id>/`, and cohort roll-ups in `<outs.qc>/`.
+`workflow/schemas/qc_columns.tsv` declares every table and column, with its key, type and definition, and the [data dictionary](docs/data_dictionary.md#tables-under-qc) gives the rules the tables follow; their missing values are empty, not `NA`.
+`python workflow/scripts/qc_tables.py check-dir <outs.qc>` checks a finished folder against the dictionary, and `run_test.sh --check` runs it on the test fixture.
 
 ## Reports
 
