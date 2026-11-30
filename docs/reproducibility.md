@@ -82,6 +82,23 @@ annotation step re-matches clusters to the **known** donor genotypes, which is
 robust to this wobble. As with vireo, this is a property of souporcell, not of the
 container split.
 
+## Kept intermediates and logs
+
+souporcell's `clusters_tmp.tsv` and copies of the vireo, souporcell and troublet
+logs are kept beside each tool's outputs. Between two runs of the same tool
+commands on the same inputs, compared on up to three captures:
+
+- `clusters_tmp.tsv`, `souporcell.log` and `troublet.log` of the first run are
+  byte-identical;
+- `known/clusters_tmp.tsv` and `known/troublet.log` are byte-identical at the
+  same `restarts`, `seed` and `denovo_threads`, and `known/souporcell.log`
+  holds the same lines in another order, because its threads print as they go;
+- `vireo_log.txt` is byte-identical, also between 4 and 16 vireo workers;
+- `vireo_console.log` differs only in its two timing lines (`Ambient RNA time`
+  and `All done`). With `params.vireo.call_ambient` false it has one timing
+  line and a line saying that `prop_ambient.tsv` is a stub; that setting was
+  not compared between runs.
+
 ## How the container split was verified
 
 The focused containers replaced the monolithic `Demuxafy.sif` with no change to

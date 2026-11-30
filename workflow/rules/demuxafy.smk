@@ -42,7 +42,7 @@ rule demuxafy:
             --method "AtLeastHalfSinglet" \
             --ref {params.ref} \
             --pct_agreement {params.pct_agreement} \
-            >{log}
+            >{log} 2>&1
         """
 
 
