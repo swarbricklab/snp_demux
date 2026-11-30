@@ -160,3 +160,20 @@ set-resources:
     mem: "2GB"
     runtime: 30
     queue: normalsr
+  # --- the run record (rules/qc.smk) ---
+  qc_input_digests:
+    # On one thread: one pass over the panel, the donor file's selection by
+    # index, and the digest and line count of each matrix with one more pass
+    # over the vartrix matrices. 12 CPU-s on a 202,699-record panel, 215 CPU-s
+    # on a 6.0-million-record one, peak resident memory 164,820 KiB (169 MB). What drives the cost: the panel's records, then the
+    # matrices' size and cellsnp-lite's rows.
+    threads: 1
+    mem: "4GB"
+    runtime: 30
+    queue: normalsr
+  qc_run_record:
+    # Under 1 CPU-s and 45 MB on three captures with no table registered; each table adds one read and one check of its file.
+    threads: 1
+    mem: "2GB"
+    runtime: 30
+    queue: normalsr

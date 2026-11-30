@@ -44,6 +44,7 @@ include: "rules/prepare_data_for_report.smk"
 include: "rules/aggregate.smk"
 include: "rules/diagnostics.smk"
 include: "rules/presence.smk"
+include: "rules/qc.smk"
 include: "rules/report.smk"
 
 
@@ -60,6 +61,7 @@ localrules:
     aggregate_diagnostics,
     aggregate_present_absent,
     aggregate_negative_test,
+    aggregate_qc,
     combine_cell_assignments,
     combine_cell_stats,
     combine_singlet_stats,

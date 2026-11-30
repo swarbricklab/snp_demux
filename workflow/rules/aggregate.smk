@@ -156,3 +156,25 @@ rule aggregate_hier:
         """
         echo {input} >{output.checkpoint_file} 2>{log}
         """
+
+
+rule aggregate_qc:
+    """
+    Sentinel for the run record: every capture's qc/<capture_id>/run.json. In
+    rule all, so the identity checks of qc_input_digests run in every run.
+    """
+    input:
+        expand(
+            qc_dir / "{capture_id}" / "run.json",
+            capture_id=captures.index.tolist(),
+        ),
+    output:
+        checkpoint_file=qc_dir / "all.done",
+    log:
+        logs / "aggregate/qc.log",
+    container:
+        config["containers"]["bcftools"]
+    shell:
+        """
+        echo {input} >{output.checkpoint_file} 2>{log}
+        """

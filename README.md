@@ -168,6 +168,7 @@ See [`config/template_config.yaml`](config/template_config.yaml) for a starting 
 | `deps.panel_root` | Per-pool donor-genotype panels: `<panel_root>/<capture>/informative.vcf.gz`. Defaults to `<pileup_root>/panel` |
 | `deps.default_platform` | Platform used when a capture row has no `platform` column (default `short`) |
 | `deps.vcf` | Legacy cohort donor VCF; retained for reference. Donor genotypes now come per-capture from the panel above |
+| `deps.pileup_run_record` | Optional. sc_pileup's run record of each capture, a format string on `{capture_id}`. `run.json` then compares the panel and axis digests it holds with the files read here (see Diagnostic tables) |
 | `outs.root` | Root for all data outputs |
 | `outs.logs` | Root for per-rule logs |
 | `outs.reports` | Optional. Where the HTML reports are written; defaults to `<outs.root>/report` |
@@ -177,7 +178,9 @@ See [`config/template_config.yaml`](config/template_config.yaml) for a starting 
 | `params.demuxafy` | Correlation limits for matching souporcell and freemuxlet clusters to donors, and the agreement threshold for the consensus |
 | `params.souporcell` | `min_ref` and `min_alt` (cells, not reads) and `ploidy`, for both souporcell runs. The first run starts from known genotypes and runs one solve. The second (`souporcell/<capture_id>/known/`) is de novo, and its result depends on `restarts` (required; 100 in the template), `seed` (default 4) and `denovo_threads` (default 10). `known_gt` is read by no rule (see the comments in `workflow/rules/souporcell.smk`) |
 | `params.vireo` | Optional. `call_ambient` (default `true`) passes `--callAmbientRNAs`, which writes `vireo/<capture_id>/prop_ambient.tsv`; `false` writes that file with `NA` for every cell (see Ambient RNA). `seed` (default none; 0 to 2**32 - 1) passes `--randSeed` |
+| `params.qc` | Optional. `on_identity_mismatch`: `stop` (default) fails the run-record rule when the panel, the pileups, the donor file passed to vireo or a tool's donor list disagree; `record` writes the failure into `run.json` and lets the rule finish |
 | `params.doublet` | Optional. `rate_per_1k` (doublet rate per 1,000 cells recovered, here barcodes demultiplexed, keyed by chip, from 10x's multiplet-rate table; default `standard: 0.008`, `HT: 0.004`) and `default_chip` (default `standard`). Used for `doublet_rate_loading` in `doublet_summary.csv` |
+| `consumer_commit` | Optional. The commit of the repository that runs the module, copied into `run.json`. Quote it in YAML, so a commit of digits stays text |
 | `ref.souporcell.genome_fasta` | Reference genome FASTA, matching the transcriptome used by `cellranger` |
 | `containers.*` | Per-tool container images (replaces the old monolithic Demuxafy.sif): `bcftools`, `popscle` (demuxlet/freemuxlet), `vireo` (demux CLI), `vireosnp` (souporcell-genotyping + cell counts), `souporcell`, `r` (all R/Rmd rules), `demuxafy` (consensus/summary/assign scripts). See `config/template_config.yaml` and the recipes under [`containers/`](containers) |
 
@@ -328,6 +331,9 @@ After `snakemake` finishes, `run_mod.sh` does two clean-up steps:
     all_cells_stats_full.tsv
     all_singlets_stats_full.tsv
     doublet_summary.csv             all captures' doublet_summary.csv rows
+  qc/<capture_id>/                  (outs.qc) diagnostic tables, and:
+    run.json                        the run record: what the capture's run read, how it ran, what it wrote under qc/
+    input_digests.tsv               the digests, counts and checks of the input files behind run.json
 ```
 
 `sample_barcode_assignments.tsv` is the main result.
@@ -392,6 +398,8 @@ definitions, caveats and fallbacks.
 Diagnostic tables are written under `outs.qc`: one folder per capture, `<outs.qc>/<capture_id>/`, and cohort roll-ups in `<outs.qc>/`.
 `workflow/schemas/qc_columns.tsv` declares every table and column, with its key, type and definition, and the [data dictionary](docs/data_dictionary.md#tables-under-qc) gives the rules the tables follow; their missing values are empty, not `NA`.
 `python workflow/scripts/qc_tables.py check-dir <outs.qc>` checks a finished folder against the dictionary, and `run_test.sh --check` runs it on the test fixture.
+
+`<outs.qc>/<capture_id>/run.json` records each capture's run: digests and counts of the input files, the parameters and images, a digest of each souporcell solve's clusters and each table's content digest, with a `run_id` over the inputs and parameters. Every run checks that the capture's files belong together: each matrix against its row and barcode lists and its own header, each pileup's sites against the panel's records in order, the genotypes of `variants.vcf` against the panel's, the donor file passed to vireo against the panel's records at cellsnp-lite's positions, the two engines' barcodes against each other, and the donors of `known_genotypes.vcf` and of vireo against the sheet's donors that are panel samples. A disagreement fails the run-record rule unless `params.qc.on_identity_mismatch` is `record`; with the workflow profile's `keep-going`, every other job still runs and the delivered files are written, and the run exits with an error at the end. No rule of the record reads a temporary file (the donor file passed to vireo is recomputed with `subset_vcf`'s own steps), so `snakemake aggregate_qc --rerun-triggers mtime` adds the record to a finished run without re-running any tool; the data dictionary says what the default triggers re-plan there. With `deps.pileup_run_record`, the digests are also compared with sc_pileup's own record, the only check that sees an axis or a matrix swapped for another of the same shape. The [data dictionary](docs/data_dictionary.md#qccapture_idrunjson) defines every field and gives each digest's recipe.
 
 ## Reports
 

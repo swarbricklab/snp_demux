@@ -123,3 +123,110 @@ python workflow/scripts/qc_tables.py check-dir <outs.qc>
 ```
 
 `check` also reads a `.tsv.gz` table's gzip header, which must hold no time stamp and no file name. `check-dir` checks every table file in the folder and its capture folders. It also reports a required table that is missing where its `location` puts it, and a file named like a table that the dictionary does not declare. Given the run's captures (`--capture`, once per capture), it reports any other folder as not a capture of this run and leaves it unchecked, and reports a named capture without a folder when a table is required per capture; without them, every folder is a capture. Both commands print one line per problem and exit 1 on any. `run_test.sh --check` runs `check-dir` on the test fixture's output, with the qc folder and the captures read from the test config, because the golden comparison skips files that the golden does not hold.
+
+## `qc/<capture_id>/run.json`
+
+The record of one capture's run: what it read, how it ran and what it wrote under `qc/`. Rule `qc_input_digests` reads the capture's input files and writes `qc/<capture_id>/input_digests.tsv`, one `key` and `value` line per fact. Rule `qc_run_record` writes `run.json` from it. `rule all` requests both for every capture (through `qc/all.done`), so the checks run in every run.
+
+Neither rule reads a temporary file. Their inputs are the panel and its index, the pileup files, and outputs a run keeps: souporcell's `clusters.tsv` of each solve, `known_genotypes.vcf`, vireo's `prob_singlet.tsv.gz`, the column dictionary and the registered tables. To add the record to a finished run without re-running any tool, run `snakemake aggregate_qc --rerun-triggers mtime`. Under the default triggers, Snakemake also re-plans a rule whose `script:` file is newer than its outputs, as after a fresh clone of the module, and a rule whose recorded code differs from the current one; `rule all` re-plans the same rules on that tree. `relabel_vireo` is planned by the first, and vireo and `subset_vcf` with it, since their files are temporary; the souporcell rules are planned by the second on a tree whose records predate their current code.
+
+**A failed comparison fails the rule that makes it,** with the comparison's name and both values in the message. Under the workflow profile's `keep-going` and `retries: 2`, the rule is tried three times, every other job still runs, the delivered files under `assignment/` are written, and the run exits with an error at the end, with `run.json` and `qc/all.done` missing. No delivered file depends on a qc rule. The retries stay because container starts fail now and then on the cluster; on a deterministic mismatch they repeat the rule's work. With `params.qc.on_identity_mismatch: record`, `run.json` holds the failure and the run goes on.
+
+`run.json` is JSON with sorted keys and an indent of one space. It holds no time stamp, host name or absolute path, so a rerun on the same inputs writes the same bytes.
+
+| Key | Holds |
+|---|---|
+| `module`, `units_version` | `snp_demux` and `1` |
+| `capture_id` | The capture |
+| `run_id` | 16 hex digits of SHA-256 over `module`, `units_version`, `containers`, `tool_versions`, `parameters` and `inputs`, written as JSON with sorted keys and no spaces |
+| `git_commit`, `git_commit_status` | The commit of the workflow's checkout when `run.json` was written, read from its `.git`: a folder, or a file that names one (a worktree or a submodule), with a loose or packed ref or a commit in `HEAD`. The status is `read`, `no_checkout` or `unreadable`, and the commit is empty unless it is `read`. Uncommitted changes are not seen. Files outside `tables` can come from another commit of the same run folder: a module update that re-runs the consensus and not the record leaves the record's commit |
+| `consumer_commit` | The config's `consumer_commit`, or empty |
+| `containers` | The image of each tool, as `containers` in the config gives it |
+| `tool_versions` | `bcftools`: the first line of `bcftools --version` in the image that made the digests |
+| `parameters` | The parameters the rules use, defaults filled in, and `genotype_field`: `GT`, the genotype field vireo and souporcell read |
+| `solves` | Each souporcell run under its role: `known_genotypes` for the run that starts from the donors' genotypes, `de_novo` for the run under `known/`. The role is set from the rule that writes the run's `clusters.tsv`, never read from a path. Each has its `rule`, `membership_sha256` and `n_barcodes`; the de novo run also its `restarts`, `seed` and `threads` |
+| `inputs` | The facts of each input file, below |
+| `identity` | `on_mismatch`, `pileup_record` (`not_configured`, `given`, or `given_without_fields` for a record that holds none of the fields read here) and `comparisons`, below |
+| `tables` | Each table registered in `QC_TABLES` (`workflow/rules/common.smk`, appended to in `workflow/rules/qc.smk`): `n_rows`, `content_sha256` of the decompressed content, `domain`, `rule` and any other key of its registry entry, such as a reader contract. The rule checks each table against the column dictionary first and fails on any problem |
+| `joins` | `left_rows` and `unmatched` of each join the rule counts: each engine's barcodes against the other's, the sheet's donors of the capture against the panel's samples, and the `barcode` column of each registered table against cellsnp-lite's barcodes. Keys must be unique on the right, and on both sides for the first three |
+
+**Equal `run_id` values do not prove equal products.** The id leaves out both commits, `solves`, `tables`, `joins` and `identity`, so a module update that changes no input or parameter keeps it. Before stacking two runs, compare `git_commit` and each table's `content_sha256` as well.
+
+**Inputs.**
+
+| Group | Fields |
+|---|---|
+| `panel` | `site_axis_sha256`, `panel_samples_sha256`, `panel_records_sha256`, `n_records`, `n_samples`, `samples` (in column order) and `n_records_repeated_allele`, the records whose CHROM, POS, REF and ALT an earlier record already has |
+| `pileup_cellsnp` | cellsnp-lite's `row_axis_sha256`, `barcode_axis_sha256` and `n_barcodes`; for each of AD and DP its `ad_sha256` (`dp_sha256`), the dimensions and entry count of its header (`ad_n_rows`, `ad_n_cols`, `ad_n_entries`) and the entry lines read (`ad_n_lines`); and the walk's counts |
+| `pileup_souporcell` | The same for vartrix (`variants.vcf`, `barcodes.tsv`, `ref.mtx`, `alt.mtx`), the `samples` of `variants.vcf`, the walk's counts with genotypes, and troublet's rows: `n_rows_20_lines`, `n_rows_20_lines_with_count` and `n_lines_unpaired` |
+| `pileup_popscle` | `status`: `read` when demuxlet or freemuxlet runs, else `not_read`; then `var_sha256`, `cel_sha256`, `plp_sha256` and `umi_sha256` of the decompressed `pileup.*.gz` |
+| `donor_file` | The file `subset_vcf` passes to vireo, which is temporary. `qc_input_digests` recomputes it (`source`: `recomputed`) with `subset_vcf`'s own steps from `subset_vcf`'s own inputs: the sheet's donors that are samples of its panel, in sheet order, and `bcftools view --regions-file` at the positions of its sites file (cellsnp-lite's list). Fields: `records_sha256`, `samples`, `n_rows` (the records kept by position), `panel_records_sha256` of the panel it is cut from, `n_panel_records_at_site_positions`, the walk's counts with genotypes, `n_records_allele_in_cellsnp` (records whose CHROM, POS, REF and ALT is a cellsnp-lite row) and `n_cellsnp_rows_matched_by_allele` (cellsnp-lite rows whose allele is a donor record with a one-base REF and ALT, the most vireo can report as matched). When `subset_vcf` reads another panel than the module's, the donor file is walked against that one, whose counts go under `donor_panel` |
+| `sample_sheet` | `n_rows` and `n_donors` of the capture, `rows_sha256`, and `panel_donors`: the sheet's donors of the capture that are panel samples, in sheet order, the donors each tool should have |
+| `captures_sheet` | `columns` of `captures.csv`, `capture_id` first, and `row_sha256` of the capture's row |
+| `sex_calls` | `status` (`present`, `absent` or `not_configured`) and `sha256` of the file's decompressed content when present. The file is read through its path, not as an input, since it may be absent, so a file replaced at the same path does not re-run the record |
+
+The two donor-file counts differ where the panel writes an allele twice and cellsnp-lite keeps one row of it: the donor file keeps both records at that position, and vireo, which matches cellsnp-lite's rows by CHROM, POS, REF and ALT and reads only records with a one-base REF and ALT, can match the one row. Demuxlet's barcode list (the `barcodes` column of `captures.csv`) is not digested.
+
+**Digest recipes.** Each digest is the SHA-256 of a text stream, in hex:
+
+```bash
+bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' panel.vcf.gz | sha256sum         # panel site_axis_sha256
+bcftools query -l panel.vcf.gz | sha256sum                                     # panel_samples_sha256, in column order
+bcftools view -H panel.vcf.gz | sha256sum                                      # panel_records_sha256 (bcftools rewrites records: see tool_versions)
+bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' cellSNP.base.vcf.gz | sha256sum  # pileup_cellsnp row_axis_sha256
+bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' variants.vcf | sha256sum         # pileup_souporcell row_axis_sha256
+sha256sum < cellSNP.samples.tsv                                                # barcode_axis_sha256: the file as written
+sha256sum < barcodes.tsv
+sha256sum < cellSNP.tag.AD.mtx                                                 # ad_sha256; dp_sha256, ref_sha256, alt_sha256 the same way
+gzip -dc pileup.var.gz | sha256sum                                             # pileup_popscle var_sha256, and cel, plp, umi
+bcftools view panel.vcf.gz --regions-file cellSNP.base.vcf.gz --samples <donors> -H | sha256sum   # donor_file records_sha256
+tail -n +2 clusters.tsv | cut -f 1,3 | LC_ALL=C sort | sha256sum              # a solve's membership_sha256
+```
+
+The script takes the site axis from the same `bcftools view -H` pass that gives `panel_records_sha256` (columns 1, 2, 4 and 5), and the row axes from `bcftools view -H` as well, so a truncated file fails the rule; the `query` recipes give the same digests. `<donors>` is the comma-separated list of the sheet's donors of the capture that are panel samples, in sheet order, as `subset_vcf` builds it; the digest equals `bcftools view -H donor_subset.vcf | sha256sum` on the file `subset_vcf` writes. `rows_sha256` of the sheet is the same over the capture's rows written as `capture_id`, `sample_id` and `donor_id`, tab-separated, sorted with `LC_ALL=C sort`. `row_sha256` of the captures sheet is over the capture's row with its fields tab-separated in file order, `capture_id` first, ending in a line break (`grep '^<capture_id>,' captures.csv | tr , '\t' | sha256sum` when `capture_id` is the first column and no field is quoted). A membership digest is over barcode and cluster number, so renumbering the clusters of a solve changes it.
+
+**The walk.** `qc_input_digests` matches three lists to the panel's records in one pass: cellsnp-lite's rows, the records of `variants.vcf` and the records of the donor file. It goes through the panel one position (a CHROM and POS) at a time:
+
+- The rows of a list at a position are matched to the panel's records there by REF and ALT, and for `variants.vcf` and the donor file by the GT of each of their samples too, with `|` read as `/`. Each panel record matches at most one row.
+- At an allele the panel writes twice, a row takes the first copy in panel order, unless its genotypes point to the other. A sites-only row cannot say which copy it came from; `n_rows_at_repeated_allele` counts these rows.
+- A row equal to an earlier row of its position, with no record left, is a repeated emission (`n_rows_repeated_emission`).
+- The rows of one position may come in another order than the panel's (`n_rows_reordered_at_position`); cellsnp-lite and vartrix write them so.
+- A row with the allele and other genotypes is matched and counted in `n_rows_genotype_differs`, the first in `first_genotype_difference`.
+- Any other row stops the walk of its list. `first_row_not_found` names it, and `n_rows_found_in_panel_order` counts the rows found.
+
+`n_panel_records_at_row_positions` counts the panel's records at the positions where a list has a row found. Two cases stop a check without a fault in the files, and neither occurs in the current panels, which hold biallelic SNPs: a pileup row with one of the two ALT alleles of a panel record stops the walk, and a panel deletion that spans a cellsnp-lite position from an earlier one is selected by `bcftools view --regions-file` but not counted at the site's position, so the donor-file comparison fails.
+
+**troublet's rows.** troublet (souporcell 2.5) pairs the lines of `ref.mtx` and `alt.mtx`, counts every line of a row whatever its counts, and leaves a row with fewer than 20 lines out of its doublet test. vartrix writes a line for a barcode whose reads gave neither a REF nor an ALT count. `n_rows_20_lines` counts the rows with 20 or more lines, and `n_rows_20_lines_with_count` those with 20 or more lines whose REF plus ALT is above zero. The rows in between pass troublet's rule only through lines without a count. `n_lines_unpaired` counts line pairs whose row or barcode differ between the two files, or that have no partner.
+
+**Comparisons.** Each entry of `identity.comparisons` has a `status`, a `result` (`pass`, `fail`, or empty when not verifiable) and a `detail` that gives both sides.
+
+| Status | Meaning |
+|---|---|
+| `compared` | Two values read here were compared: two input files, a tool's output and the donors it should have, or a digest and the pileup run record's |
+| `reconstructed` | The relation was rebuilt from the files, by the walk against the panel |
+| `not_verifiable` | Nothing read here can check it; the detail says what was rebuilt in part, if anything |
+
+| Comparison | Status | Passes when |
+|---|---|---|
+| `pileup_cellsnp.rows_equal_matrix_rows` | `compared` | AD and DP have a row per record of `cellSNP.base.vcf.gz` |
+| `pileup_cellsnp.barcodes_equal_matrix_columns` | `compared` | AD and DP have a column per line of `cellSNP.samples.tsv` |
+| `pileup_cellsnp.matrix_lines_equal_header_entries` | `compared` | AD and DP have as many entry lines as their headers say |
+| `pileup_souporcell.rows_equal_matrix_rows` | `compared` | `ref.mtx` and `alt.mtx` have a row per record of `variants.vcf` |
+| `pileup_souporcell.barcodes_equal_matrix_columns` | `compared` | `ref.mtx` and `alt.mtx` have a column per line of `barcodes.tsv` |
+| `pileup_souporcell.matrix_lines_equal_header_entries` | `compared` | `ref.mtx` and `alt.mtx` have as many entry lines as their headers say |
+| `pileup_souporcell.matrix_lines_paired` | `compared` | Every line of `ref.mtx` pairs with the line of `alt.mtx` at the same place (`n_lines_unpaired` is 0), as troublet requires |
+| `barcode_axes_equal_as_sets` | `compared` | The two barcode lists hold the same barcodes, in any order |
+| `pileup_cellsnp.rows_ordered_subset_of_panel` | `reconstructed` | The walk finds every row |
+| `pileup_souporcell.rows_ordered_subset_of_panel` | `reconstructed` | The walk finds every record |
+| `pileup_souporcell.samples_ordered_subset_of_panel` | `compared` | The samples of `variants.vcf` are panel samples, in panel order |
+| `pileup_souporcell.genotypes_equal_panel` | `reconstructed` | Every record found has the panel's GT in every sample |
+| `donor_file.records_positional_selection_of_panel` | `reconstructed` | The walk against `subset_vcf`'s panel finds every record, and they are as many as that panel's records at the sites' positions |
+| `known_genotypes.samples_equal_expected_donors` | `compared` | The samples of `known_genotypes.vcf` (read by demuxlet, the cluster annotation and the consensus) are the expected donors (`sample_sheet.panel_donors`), in that order |
+| `vireo.donors_equal_expected_donors` | `compared` | vireo's donor columns, as `vireo/<capture_id>/prob_singlet.tsv.gz` lists them, are the expected donors, in that order |
+| `souporcell.known_genotype_names_equal_expected_donors` | `not_verifiable` | souporcell records no names given to `--known_genotypes_sample_names` in a kept file, and its cluster count is the sheet's donor count whatever names it is given |
+| `pileup_record.panel_site_axis`, `pileup_record.panel_samples`, `pileup_record.panel_records` | `compared` or `not_verifiable` | With a pileup run record, the panel digest equals the record's; `panel_records` only when the record's bcftools version equals `tool_versions.bcftools`. Without one, the detail names the walks, the sample check and the genotype check, which see only the records the pileups hold |
+| `pileup_record.cellsnp_row_axis`, `pileup_record.cellsnp_barcode_axis`, `pileup_record.cellsnp_ad`, `pileup_record.cellsnp_dp`, `pileup_record.souporcell_row_axis`, `pileup_record.souporcell_barcode_axis`, `pileup_record.souporcell_ref`, `pileup_record.souporcell_alt` | `compared` or `not_verifiable` | With a pileup run record, the digest equals the record's. Without one, nothing read here tells an axis or a matrix from another of the same shape |
+
+A donor-list comparison that fails names the donors missing and those not expected. It is the check that shows a tool given fewer donors than the sheet and the panel hold, whatever rule dropped one.
+
+**The pileup run record** (`deps.pileup_run_record`) is sc_pileup's record of the capture, read as JSON. sc_pileup writes none yet, so these field names are this module's proposal: `tool_versions.bcftools`; `inputs.panel.site_axis_sha256`, `inputs.panel.panel_samples_sha256` and `inputs.panel.panel_records_sha256`; and `row_axis_sha256`, `barcode_axis_sha256` and the matrix digests of `engines.cellsnp` (`ad_sha256`, `dp_sha256`) and `engines.souporcell` (`ref_sha256`, `alt_sha256`), each under the recipe above. A field the record lacks makes its comparison `not_verifiable`. The panel digests here are the parent panel's, so a panel view made from it can be checked against them.
