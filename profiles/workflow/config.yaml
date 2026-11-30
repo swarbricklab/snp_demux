@@ -204,3 +204,12 @@ set-resources:
     mem: "2GB"
     runtime: 20
     queue: normalsr
+  qc_donors:
+    # Standard library; reads each input table and the panel's header once.
+    # Over 143 tables (138 captures, five twice) in one job: a
+    # median of 0.19 and at most 0.49 CPU-s per table, and 0.25 GB peak RSS for
+    # the whole loop.
+    threads: 1
+    mem: "2GB"
+    runtime: 20
+    queue: normalsr
