@@ -138,3 +138,34 @@ QC_TABLES.append(
         },
     }
 )
+
+
+# ----------------------------------
+# calls.demux.tsv.gz: each method's own call per barcode, with its evidence
+# ----------------------------------
+# One row per barcode, method and solve. vireo's rows read its kept donor_ids.tsv
+# and both probability tables, which no other rule reads: the largest and the
+# summed pair posterior, the pair rebuilt from the pair columns beside vireo's own
+# pair text, and a cause for each unassigned call. vireo always runs with as many
+# donors as its donor file holds, so its solve is known_genotypes.
+# Every input is a file a finished run keeps. The dictionary is ancient(): a
+# table added to it by another rule does not re-run this one.
+rule qc_calls:
+    input:
+        dictionary=ancient(QC_DICTIONARY),
+        vireo_donor_ids=rules.relabel_vireo.output.donor_ids,
+        vireo_prob_singlet=rules.relabel_vireo.output.prob_singlet,
+        vireo_prob_doublet=rules.relabel_vireo.output.prob_doublet,
+    output:
+        table=qc_path("calls.demux.tsv.gz"),
+    log:
+        logs / "qc/{capture_id}/qc_calls.log",
+    container:
+        config["containers"]["vireosnp"]
+    script:
+        "../scripts/qc_calls.py"
+
+
+QC_TABLES.append(
+    {"name": "calls.demux.tsv.gz", "rule": "qc_calls", "domain": "predemux_cells"}
+)

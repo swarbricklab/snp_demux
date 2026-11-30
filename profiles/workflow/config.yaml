@@ -186,3 +186,11 @@ set-resources:
     mem: "2GB"
     runtime: 10
     queue: normalsr
+  qc_calls:
+    # Reads vireo's three call tables row by row (standard library only). Over
+    # 138 captures of up to 40,902 barcodes and 13 donors: at most 6.0 s of CPU
+    # and 182 MB peak memory.
+    threads: 1
+    mem: "2GB"
+    runtime: 20
+    queue: normalsr
