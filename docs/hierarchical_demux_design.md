@@ -162,3 +162,93 @@ Pool_5d). Settle these knobs before cohort-scale compute:
 
 Demuxafy's `demuxafy.smk` / `Combine_Results.R` path is **not modified** — the hierarchical
 consensus is additive so the PR can show both side by side.
+
+## Output files
+
+The rule `hierarchical_consensus` writes two tables per capture. The delivered
+files (`cell_assignment.tsv`, `sample_barcode_assignments.tsv`) come from
+Demuxafy's vote and read neither. The negative test (`negative_test.py`) reads
+`hierarchical_consensus.tsv` by column name.
+
+Both tables write a boolean as `True` or `False` and a missing value as the
+empty string.
+
+### `assignment/<capture_id>/hierarchical_consensus.tsv`
+
+One row per barcode of souporcell's first solve, then the barcodes that only
+vireo has. The first eleven columns are those listed in the script's header,
+ending with `status`. Eight diagnostic columns follow `status`. They record
+how the status was reached, and the script never reads them back.
+
+| Column | Values | Meaning |
+|---|---|---|
+| `backbone` | `vireo`, `vireo_doublet`, `recovered`, `none` | Where the donor came from before the doublet check: vireo's donor, vireo's doublet call, a souporcell cluster, or nowhere |
+| `recovery_rule` | `by_elimination`, `cluster`, `weak_vireo_confirmed`, empty | The recovery branch that chose the donor. `by_elimination` and `cluster` stay when a doublet signal fires later; `weak_vireo_confirmed` appears only with status `recovered` |
+| `path_donor` | donor id, empty | The donor the path chose, before a doublet flag or an unassigned branch replaced it; empty where the path chose none |
+| `doublet_sig_vireo` | `True`, `False` | vireo's `donor_id` is `doublet`, or its `prob_doublet` is above 0.9 |
+| `doublet_sig_vireo_ignored` | `True`, `False` | `doublet_sig_vireo` is set and `backbone` is `recovered`, so the flag left it out |
+| `doublet_sig_souporcell` | `True`, `False` | troublet's status in the first solve is `doublet` |
+| `doublet_sig_sex` | `True`, `False` | The cell's confident sex call conflicts with the panel sex of `path_donor` |
+| `donor_sex` | `male`, `female`, `unknown` | Panel sex of `path_donor`; `unknown` where the path chose no donor or the panel cannot tell |
+
+The three recovery rules:
+
+- `by_elimination`: souporcell calls the cell a singlet of a cluster that
+  vireoSNP annotated as a donor absent from the GPb_diff matrix
+  (`by_elimination_override` `True` in the cluster map). That donor overrides
+  vireo and the map's `recovery_donor`.
+- `cluster`: vireo left the cell unassigned or does not list it, and the cell
+  takes its cluster's `recovery_donor`. In a cluster under `min_cells_floor`
+  the status is `low_cell`.
+- `weak_vireo_confirmed`: vireo named a donor with `prob_max` under 0.9, and the
+  cluster's `recovery_donor` is the same donor. The status is `recovered`.
+
+`doublet_flag` is `True` exactly when `doublet_sig_vireo` is set and not
+ignored, or when `doublet_sig_souporcell` or `doublet_sig_sex` is set. A status
+reads with its path. For example, `status` `recovered` with `recovery_rule`
+`cluster` is a cell vireo left unassigned that took its cluster's donor, and
+`status` `doublet` with only `doublet_sig_souporcell` set is a doublet on
+troublet's call alone.
+
+### `assignment/<capture_id>/hierarchical_clusters.tsv`
+
+The map from souporcell clusters to recovery donors that the consensus builds
+for the `recovered` tier, with whether the by-elimination override replaces the
+map's donor for the cluster's cells. One row per cluster of souporcell's first solve:
+every cluster with a log-probability column in `clusters.tsv`, a singlet member
+or a GPb_diff column, including a cluster with no recovery donor. Rows are in
+numeric cluster order.
+
+| Column | Meaning |
+|---|---|
+| `cluster` | The cluster id of souporcell's first solve |
+| `n_members` | troublet singlets in the cluster |
+| `recovery_donor` | The donor the map gives the cluster; empty if none. Where `by_elimination_override` is `True`, the cluster's singlets take `annotate_label` instead, and no cell takes this donor |
+| `recovery_label_confidence` | The `label_confidence` a cell of the cluster starts from when it is recovered, from the cluster or by elimination, to four decimal places |
+| `recovery_source` | The rule that named the cluster: `vireo_majority`, `by_elimination`, `gpb_best` or `annotate_majority`; empty if none |
+| `n_votes_donor` | Confident vireo singlets in the cluster that name `recovery_donor`; empty without a recovery donor |
+| `n_votes` | Confident vireo singlets in the cluster, any donor |
+| `gpb_label` | The genotyped donor with the lowest GPb_diff, after the sex re-rank |
+| `gpb_margin` | The second-lowest GPb_diff less the lowest, before the sex re-rank (the margin that `gpb_best` scales by), to six significant figures; `inf` with one donor |
+| `annotate_label` | The donor most of the cluster's barcodes carry in `clusters_annotated.tsv` |
+| `cluster_sex` | The majority of the members' confident sex calls; empty for a cluster with no member |
+| `cluster_sex_resolved` | `True` where the cluster's sex changed or confirmed `gpb_label`; empty without a GPb_diff column |
+| `second_run_majority_cluster` | The members' most common `assignment` in the second souporcell run, behind `denovo_known_agree`. It is a pair such as `5/3` where most of them are doublets there; empty without a second run |
+| `gpb_label_before_sex` | The genotyped donor with the lowest GPb_diff, before the sex re-rank |
+| `by_elimination_override` | `True` where `annotate_label` is a donor absent from the GPb_diff matrix, the condition of the by-elimination override, so the cluster's singlets take `annotate_label`; `False` where `annotate_label` is in the matrix; empty without an annotation |
+
+The four sources are tried in this order:
+
+1. `vireo_majority`: the donor most of the cluster's confident vireo singlets
+   carry (`prob_max` 0.9 or more). `n_votes_donor` of `n_votes` is that count.
+2. `by_elimination`: no confident vote, and vireoSNP annotated the cluster as a
+   donor absent from the GPb_diff matrix.
+3. `gpb_best`: `gpb_label`, with a confidence scaled by `gpb_margin`.
+4. `annotate_majority`: `annotate_label`.
+
+A cell's `recovery_rule` and its cluster's `recovery_source` can differ. The
+by-elimination override reads the cluster's vireoSNP annotation, not the map.
+Where `by_elimination_override` is `True`, the cluster's souporcell singlets take
+`annotate_label` even when confident vireo singlets gave the cluster a
+`vireo_majority` donor, and they start from the cluster's
+`recovery_label_confidence`.

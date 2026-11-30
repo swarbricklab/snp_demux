@@ -38,8 +38,17 @@
 #                sex conflict
 #   unassigned - no vireo donor and no de-novo recovery
 #   low_cell   - recovered from a de-novo cluster below min_cells_floor
+#
+# Diagnostic columns appended after status (written, never read by the logic):
+#   backbone, recovery_rule, path_donor, doublet_sig_vireo,
+#   doublet_sig_vireo_ignored, doublet_sig_souporcell, doublet_sig_sex, donor_sex
+# Second output (hierarchical_clusters.tsv): the cluster -> donor recovery map,
+# one row per souporcell cluster of the first solve, with whether the
+# by-elimination override replaces the map's donor for the cluster's cells. Both
+# are described in docs/hierarchical_demux_design.md ("Output files").
 # ===================
 
+import csv
 import os
 import math
 import logging as log
@@ -63,6 +72,7 @@ f_vireo = snakemake.input["vireo_donor_ids"]
 f_known_gt_vcf = snakemake.input["known_genotypes_vcf"]
 f_sex = snakemake.input["sex_joined"]
 f_out = snakemake.output["hier"]
+f_out_clusters = snakemake.output["clusters"]
 
 margin_min = float(snakemake.params["margin_min"])
 sex_weight = float(snakemake.params["sex_weight"])
@@ -378,6 +388,9 @@ cluster_n = {cl: len(m) for cl, m in cluster_members.items()}
 
 recovery_donor = {}       # cluster -> recovered donor
 recovery_label_conf = {}  # cluster -> label_confidence for a recovery
+# Diagnostics only (written to hierarchical_clusters.tsv, never read below):
+recovery_source = {}      # cluster -> which branch below filled recovery_donor
+cluster_votes = {}        # cluster -> the confident vireo votes counted below
 for cl, members in cluster_members.items():
     n_members = len(members)
     votes = Counter()
@@ -386,6 +399,7 @@ for cl, members in cluster_members.items():
         vp = vpmax_map.get(bc, np.nan)
         if _is_real_donor(vd) and (vp == vp) and vp >= VIREO_SINGLET_MIN:
             votes[str(vd)] += 1
+    cluster_votes[cl] = votes
     if votes:
         # deterministic argmax: highest count, tie-break on donor id string
         donor, cnt = sorted(votes.items(), key=lambda kv: (-kv[1], kv[0]))[0]
@@ -393,6 +407,7 @@ for cl, members in cluster_members.items():
         # fraction of the WHOLE cluster confidently given this donor by vireo,
         # capped below 1 so a recovered cell never outranks a native vireo singlet
         recovery_label_conf[cl] = min(cnt / n_members, 0.95) if n_members else 0.0
+        recovery_source[cl] = "vireo_majority"
     elif cl in annot_label and str(annot_label[cl]) not in scores_donors:
         # vireoSNP annotated this cluster as a donor ABSENT from the GPb matrix --
         # the ungenotyped BY-ELIMINATION donor. vireoSNP is the only authoritative
@@ -400,6 +415,7 @@ for cl, members in cluster_members.items():
         # donor and would mislabel this leftover cluster as its nearest known donor.
         recovery_donor[cl] = annot_label[cl]
         recovery_label_conf[cl] = 0.4
+        recovery_source[cl] = "by_elimination"
     elif cl in cluster_label:
         recovery_donor[cl] = cluster_label[cl]
         m = cluster_margin.get(cl, np.nan)
@@ -410,9 +426,11 @@ for cl, members in cluster_members.items():
         else:
             base = 0.0
         recovery_label_conf[cl] = min(0.5, 0.5 * base)  # secondary evidence: low
+        recovery_source[cl] = "gpb_best"
     elif cl in annot_label:
         recovery_donor[cl] = annot_label[cl]
         recovery_label_conf[cl] = 0.3
+        recovery_source[cl] = "annotate_majority"
 log.info("de-novo recovery map: %d clusters", len(recovery_donor))
 
 # ---- 6b. assemble per-cell rows --------------------------------------------
@@ -470,6 +488,9 @@ for bc in master_barcodes:
             backbone = "recovered"
         else:
             backbone = "none"
+    # Diagnostic: the donor the path chose, before the doublet flag or the
+    # status block below can overwrite it (written, never read).
+    path_donor = donor
 
     # ---- sex QC (adjustment, not a gate) -------------------------------------
     csex = cluster_sex.get(cl, "unknown") if cl is not None else "unknown"
@@ -526,6 +547,17 @@ for bc in master_barcodes:
         status = "unassigned"
         donor = None
 
+    # Diagnostic: which of the three recovery branches chose the donor, whatever
+    # the final status (written, never read). Same conditions as the branches.
+    if byelim_donor is not None and st_sc == "singlet":
+        recovery_rule = "by_elimination"
+    elif backbone == "recovered":
+        recovery_rule = "cluster"
+    elif backbone == "vireo" and status == "recovered":
+        recovery_rule = "weak_vireo_confirmed"
+    else:
+        recovery_rule = ""
+
     rec = recovery_conf_map.get(bc, np.nan)
 
     rows.append({
@@ -540,13 +572,95 @@ for bc in master_barcodes:
         "sex_concordant": sex_conc,
         "denovo_known_agree": agree_map.get(bc, pd.NA),
         "status": status,
+        # diagnostics, appended after status
+        "backbone": backbone,
+        "recovery_rule": recovery_rule,
+        "path_donor": path_donor,
+        "doublet_sig_vireo": bool(vireo_doublet_sig),
+        "doublet_sig_vireo_ignored": bool(vireo_doublet_sig and backbone == "recovered"),
+        "doublet_sig_souporcell": bool(st_sc == "doublet"),
+        "doublet_sig_sex": bool(sex_conc is False),
+        "donor_sex": dsex,
     })
 
 out = pd.DataFrame(rows, columns=[
     "barcode", "cluster", "donor", "recovery_confidence", "label_confidence",
     "doublet_flag", "sex_call", "cluster_sex", "sex_concordant",
     "denovo_known_agree", "status",
+    "backbone", "recovery_rule", "path_donor", "doublet_sig_vireo",
+    "doublet_sig_vireo_ignored", "doublet_sig_souporcell", "doublet_sig_sex",
+    "donor_sex",
 ])
 out.to_csv(f_out, sep="\t", index=False)
 log.info("wrote %s (%d cells)", f_out, len(out))
 log.info("status counts: %s", out["status"].value_counts().to_dict())
+
+
+# ---- 7. cluster map (diagnostic; written, never read) ------------------------
+# One row per souporcell cluster of the first solve: every cluster with a
+# log-probability column in clusters.tsv, a singlet member or a GPb_diff column,
+# in numeric order. Same encoding as hierarchical_consensus.tsv: True/False, and
+# the empty string where a value does not exist. recovery_donor is the donor the
+# map gives the cluster; where by_elimination_override is True the by-elimination
+# override (section 6b) gives the cluster's singlets annotate_label instead.
+CLUSTER_MAP_COLUMNS = [
+    "cluster", "n_members", "recovery_donor", "recovery_label_confidence",
+    "recovery_source", "n_votes_donor", "n_votes", "gpb_label", "gpb_margin",
+    "annotate_label", "cluster_sex", "cluster_sex_resolved",
+    "second_run_majority_cluster", "gpb_label_before_sex",
+    "by_elimination_override",
+]
+
+
+def _cluster_order(c):
+    s = str(c)
+    return (0, int(s), s) if s.isdigit() else (1, 0, s)
+
+
+def _cell(v):
+    if v is None or v is pd.NA or (isinstance(v, float) and math.isnan(v)):
+        return ""
+    return str(v)
+
+
+def write_cluster_map(path):
+    pfx = "cluster"
+    clusters = {c[len(pfx):] for c in denovo.columns
+                if c.startswith(pfx) and c[len(pfx):].isdigit()}
+    clusters |= set(cluster_members) | set(cluster_ranked)
+    second_run = majority if known is not None else {}
+    crows = []
+    for c in sorted(clusters, key=_cluster_order):
+        c_donor = recovery_donor.get(c)
+        c_votes = cluster_votes.get(c, Counter())
+        c_conf = recovery_label_conf.get(c)
+        c_margin = cluster_margin.get(c)
+        crows.append({
+            "cluster": c,
+            "n_members": cluster_n.get(c, 0),
+            "recovery_donor": c_donor,
+            "recovery_label_confidence": None if c_conf is None else round(float(c_conf), 4),
+            "recovery_source": recovery_source.get(c),
+            "n_votes_donor": None if c_donor is None else c_votes.get(str(c_donor), 0),
+            "n_votes": sum(c_votes.values()),
+            "gpb_label": cluster_label.get(c),
+            "gpb_margin": None if c_margin is None else "%.6g" % c_margin,
+            "annotate_label": annot_label.get(c),
+            "cluster_sex": cluster_sex.get(c),
+            "cluster_sex_resolved": cluster_sex_resolved.get(c),
+            "second_run_majority_cluster": second_run.get(c),
+            "gpb_label_before_sex": cluster_ranked[c][0] if c in cluster_ranked else None,
+            # the per-cell override's condition (section 6b): its singlets take
+            # annotate_label, not recovery_donor
+            "by_elimination_override": (str(annot_label[c]) not in scores_donors
+                                        if c in annot_label else None),
+        })
+    with open(str(path), "w", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow(CLUSTER_MAP_COLUMNS)
+        for r in crows:
+            w.writerow([_cell(r[k]) for k in CLUSTER_MAP_COLUMNS])
+    log.info("wrote %s (%d clusters)", path, len(crows))
+
+
+write_cluster_map(f_out_clusters)
