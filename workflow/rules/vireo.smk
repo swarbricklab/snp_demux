@@ -27,11 +27,12 @@ rule subset_vcf:
         # column, which vireo treats as an unknown catch-all donor and bleeds a
         # dominant donor's fringe cells into (the by-elimination donor is instead
         # recovered downstream via souporcell + vireoSNP + hierarchical_consensus).
-        # Mirrors the known_genotypes rule. strict-mode-safe (see split.smk).
-        avail=$(bcftools query -l {input.vcf}) || true
+        # Mirrors the known_genotypes rule, membership test included (see
+        # split.smk: no pipe, a failing bcftools query stops the rule).
+        avail=$(bcftools query -l {input.vcf})
         keep=""
         for d in $(echo {params.donor_ids} | tr ',' ' '); do
-            if printf '%s\\n' "$avail" | grep -qxF -- "$d"; then keep="$keep,$d"; fi
+            case $'\\n'"$avail"$'\\n' in *$'\\n'"$d"$'\\n'*) keep="$keep,$d" ;; esac
         done
         keep=${{keep#,}}
         echo "subset_vcf {wildcards.capture_id}: declared=[{params.donor_ids}] kept=[$keep]" >{log}
