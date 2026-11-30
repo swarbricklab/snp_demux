@@ -124,6 +124,44 @@ python workflow/scripts/qc_tables.py check-dir <outs.qc>
 
 `check` also reads a `.tsv.gz` table's gzip header, which must hold no time stamp and no file name. `check-dir` checks every table file in the folder and its capture folders. It also reports a required table that is missing where its `location` puts it, and a file named like a table that the dictionary does not declare. Given the run's captures (`--capture`, once per capture), it reports any other folder as not a capture of this run and leaves it unchecked, and reports a named capture without a folder when a table is required per capture; without them, every folder is a capture. Both commands print one line per problem and exit 1 on any. `run_test.sh --check` runs `check-dir` on the test fixture's output, with the qc folder and the captures read from the test config, because the golden comparison skips files that the golden does not hold.
 
+### `cells.demux.tsv.gz`
+
+**Path:** `<outs.qc>/<capture_id>/cells.demux.tsv.gz`, written by the rule `qc_cells` (`workflow/scripts/qc_cells.py`). One row per barcode; the key is `capture_id`, `barcode`.
+
+The table puts two outcomes for one barcode side by side, each with the calls it came from:
+
+- **The hierarchy's decision**, from `hierarchical_consensus.tsv` and `hierarchical_clusters.tsv`: the consensus's own word (`status_raw`), the call (`status`) and the tier that reached it, the donor, the path, the donor the path chose before any override (`path_donor_id`), each doublet signal, the sex check, and vireo's own call against troublet's own status (`method_state`).
+- **What was delivered**, from `cell_assignment.tsv` and `sample_barcode_assignments.tsv`, which are written from Demuxafy's vote: the three raw cells (`delivered_*_raw`), their reading (`delivered_status`), and the sample and donor of the delivered label through this capture's rows of the sample sheet.
+
+**Rows.** Every barcode in any of four sets: the consensus table, `cellSNP.samples.tsv` (the barcode axis of the cellsnp-lite pileup), `barcodes.tsv` of the souporcell pileup (the vartrix barcode axis) and `cell_assignment.tsv`. A flag per set, and per tool output (`in_vireo`, `in_souporcell`), says where each barcode is, so a barcode missing from one set is a row with that flag `false`. For a barcode outside the consensus table, the hierarchy's columns are empty and `method_state` still holds the tools' calls. For a barcode outside `cell_assignment.tsv`, the delivered columns are empty apart from `delivered_droplet_type_raw`, which copies `sample_barcode_assignments.tsv` where that file lists it, and `delivered_source_status` (`barcode_not_in_file`).
+
+**The reader contract.** `delivered_status` reads the delivered files as mkobj's `capture_io.load_assignments` does at commit `c581988d000950844f751bae266777a4128e57be` (`READER_CONTRACT` in `qc_cells.py`): `run.json` names the same contract in this table's entry, under `tables`, as `reader_contract`.
+
+1. `singlet` where the barcode's `status` in `cell_assignment.tsv` is `singlet`;
+2. otherwise `doublet` where its `AtLeastHalfSinglet_DropletType` in `sample_barcode_assignments.tsv` is `doublet`;
+3. otherwise `unassigned`, which includes a barcode that file does not list.
+
+The singlet call is read from `cell_assignment.tsv` alone, and Demuxafy's combined droplet type splits the rest. The table states what was delivered and the contract used to read it. What a consumer read depends on that consumer's own pin and product, and the table does not state it.
+
+**`method_state`** compares the tools' own files, vireo's `donor_ids.tsv` and troublet's `clusters.tsv` of the first souporcell solve, not the per-method columns of the delivered table: Demuxafy rewrites souporcell's call there. Where both tools call a singlet, it compares vireo's donor with the donor the consensus gives the cells of troublet's cluster. That is the cluster's `annotate_label` where the by-elimination override applies (the cluster is annotated as a donor without genotypes), and the cluster map's `recovery_donor` otherwise. So a cell that vireo gives a genotyped donor inside a by-elimination cluster is `singlet_singlet_differ`, even where vireo's majority in that cluster is the same genotyped donor. The override is read from the cells' `recovery_rule`, the direct record of what the cells took, or, for a consensus file without the path columns, from the map's `by_elimination_override` column. Where both are present and name a cluster differently, the cells' answer is used and the log counts the cluster.
+
+**Older runs.** The rule asks Snakemake for every input. On a run folder made with the cluster map and left unchanged since, `cells.demux.tsv.gz` plans `qc_cells` alone. On a run made before the cluster map, Snakemake first re-runs `hierarchical_consensus`, a script that takes seconds, and it writes the path columns. An input edited after the run, such as the sample sheet, re-plans whatever reads it, as for any target. The values for an older file (`path_status` and `sex_status` `unavailable_in_source_run`, `method_state` `singlet_singlet` with no suffix) are therefore written only when `qc_cells.run()` is called from Python on an older run's files. `run()` also reads a run without `sample_barcode_assignments.tsv`, where every non-singlet reads `unassigned`, as the reader reads it.
+
+**Worked example**, on made-up ids. The hierarchy recovers a barcode for donor `D03` through its cluster, and the delivered files call it a doublet (columns in table order, some left out):
+
+| Column | Value |
+|---|---|
+| `barcode` | `AAACCCAAGAAACGAA-1` |
+| `status_raw`, `status`, `tier` | `recovered`, `singlet`, `recovered` |
+| `donor_id`, `cluster_id` | `D03`, `4` |
+| `path`, `path_donor_id` | `cluster`, `D03` |
+| `doublet_signal_vireo`, `doublet_signal_souporcell` | `false`, `false` |
+| `method_state` | `unassigned_singlet` |
+| `delivered_assignment_raw`, `delivered_status_raw`, `delivered_droplet_type_raw` | `NA`, `doublet`, `doublet` |
+| `delivered_status`, `delivered_source_status` | `doublet`, `ok` |
+
+vireo left the cell unassigned and troublet called it a singlet of cluster 4, whose cells the consensus names `D03`. In Demuxafy's table neither method's column holds a singlet for it, and the combined droplet type has two states only, so it is `doublet`. `cell_assignment.tsv` writes the barcode as a doublet, its droplet type, with no sample.
+
 ## `qc/<capture_id>/run.json`
 
 The record of one capture's run: what it read, how it ran and what it wrote under `qc/`. Rule `qc_input_digests` reads the capture's input files and writes `qc/<capture_id>/input_digests.tsv`, one `key` and `value` line per fact. Rule `qc_run_record` writes `run.json` from it. `rule all` requests both for every capture (through `qc/all.done`), so the checks run in every run.

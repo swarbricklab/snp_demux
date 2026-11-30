@@ -177,3 +177,12 @@ set-resources:
     mem: "2GB"
     runtime: 30
     queue: normalsr
+  # --- diagnostic tables under outs.qc ---
+  qc_cells:
+    # Over 147 captures (138 of a cohort run and nine of a bench run) of up to
+    # 40,902 barcodes: at most 3.1 s of CPU and a 406 MB peak. What drives the cost: the barcodes in the union, about 10 MB
+    # of memory and 0.1 s per 1,000.
+    threads: 1
+    mem: "2GB"
+    runtime: 10
+    queue: normalsr
