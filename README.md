@@ -213,8 +213,10 @@ DONOR_2,DONOR_2,Mixed_1
 ```
 
 `sample_id` identifies the sample in the pool; `donor_id` identifies the genotype in the VCF.
-These differ when several samples come from one donor, for example a primary and a metastasis.
-The number of rows for a capture sets the number of clusters souporcell, freemuxlet and vireo are told to look for, so this sheet must be complete.
+They can differ: one donor can have samples in different captures, for example a primary and a metastasis pooled apart.
+A donor appears once per capture, because genotypes cannot split its cells between two samples, and the workflow stops at the start if a `(capture_id, donor_id)` pair repeats.
+The number of donors listed for a capture sets the number of clusters souporcell and freemuxlet look for, so this sheet must be complete.
+vireo is told the number of donors in its donor file: the listed donors that have genotypes in the panel.
 
 The donor-genotype panel and the BAM must satisfy a few tool requirements (all-autosome
 coverage, matching contig order, a populated `R2` field for demuxlet) — see
