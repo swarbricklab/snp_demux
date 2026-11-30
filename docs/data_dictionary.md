@@ -176,8 +176,6 @@ The table holds each method's own call, as the method wrote it, with the evidenc
 - vireo prints posteriors with three significant figures, so one printed value is within 0.0005 of vireo's own and a sum within 0.005. The sums are computed exactly from the printed values and written with at most 12 significant digits, cut toward zero, and the causes of `unassigned` are tested in the same exact decimals.
 - The posteriors are moved by vireo's doublet prior (barcodes / 100,000, at most 0.5), so they do not compare across captures of different size. `llr_doublet` (`doublet_logLikRatio`) carries no prior; it grows with the barcode's depth.
 
-**Columns not filled yet.** The souporcell columns and the two delivered columns (`method_delivered_status`, `delivered_recode`) are declared and empty on every row.
-
 **Worked example**, on made-up ids. vireo's donor order is `C`, `A`, `B`, `D`, and a barcode's pair columns 0 to 5 hold 4.00e-01, 0, 0, 5.50e-01, 0, 0. Column 0 is the pair (C, A) and column 3 the pair (A, B), so the largest pair is (A, B) at 0.55 and the second (A, C) at 0.40; vireoSNP 0.5.7 writes `best_doublet` `A,C`. No pair reaches 0.9, so vireo writes `unassigned`:
 
 | Column | Value |
@@ -188,6 +186,32 @@ The table holds each method's own call, as the method wrote it, with the evidenc
 | `pair_donor_id_1`, `pair_donor_id_2` | `A`, `B` |
 | `top_pairs_share_donor`, `pair_status` | `true`, `ok` |
 | `method_unassigned_reason` | `pairs_split` |
+
+**souporcell's rows** (`demux_method` `souporcell`) read, for each solve, troublet's `clusters.tsv` and souporcell's own `clusters_tmp.tsv`:
+
+- **Two solves.** The rule sets `solve` from its input names: the first souporcell run is `known_genotypes` and the run under `known/` is `de_novo`, never read from a path. The labels are right for a run made at or after the change that made the second run de novo; on an older run the files under `known/` come from a run started from genotypes, and the run record's `solves` block says which run is which. Each solve's cluster ids are its own: cluster 0 of one solve is not cluster 0 of the other. No donor name is written on a souporcell row.
+- **Two models in one row.** `prob_best` is troublet's `singlet_posterior`, a softmax over souporcell's own clustering log-probabilities (the barcode's row of `clusters_tmp.tsv`). The status, the assignment, `log_prob_singleton`, `log_prob_doublet` and the `clusterN` scores are troublet's. `best_cluster_id`, `runner_up_cluster_id` and `llr_runner_up` come from the `clusterN` scores, and `clustering_cluster_id` is souporcell's own cluster, so `clustering_differs` marks a barcode on which the two models disagree.
+- **troublet's call.** troublet calls a singlet when its best cluster scores above its best pair (the best of the pairs among its four best clusters) and `singlet_posterior` is over 0.9, and a doublet when the pair scores higher and `doublet_posterior` is 0.9 or more; any other barcode is `unassigned`, and `method_unassigned_reason` says which side it sat on. The call is copied, never re-derived. `pair_raw` keeps troublet's pair text (`a/b`, the better-fitting cluster first) and `pair_cluster_id_1` and `_2` the same pair in byte order.
+- **What moves the values.** The doublet posterior is moved by troublet's doublet prior (0.5, its default, which the module keeps), and troublet's ambient term is fixed at 0. `llr_doublet` holds no prior at 0.5 and grows with the barcode's depth, so another prior p applies to first order as `llr_doublet` + ln(p / (1 - p)); troublet's later rounds, which drop the called doublets from the cluster counts and score again, are not replayed.
+
+**The delivered comparison**, for both methods. `method_delivered_status` reads the delivered `sample_barcode_assignments.tsv` (`Vireo_DropletType`, `Souporcell_DropletType`), and `delivered_recode` compares it with the method's own `method_status`: `as_called`, `unassigned_written_doublet`, `singlet_written_doublet` or `other`. It compares droplet types only. Demuxafy's combine step gives each souporcell cluster vireo's label where one label holds `params.demuxafy.pct_agreement` of the cluster's barcodes, and treats the barcodes troublet left `unassigned` as one more cluster; a cluster with no label, or labelled vireo's `doublet`, is written `doublet`. A cluster labelled vireo's `unassigned` keeps its singlets as singlets of no sample, and a pseudo-cluster labelled with a sample keeps its barcodes `unassigned` under that sample's name. Both are `as_called`, and `method_delivered_individual_raw`, the delivered `*_Individual_Assignment` word, shows them. Only the first solve feeds the delivered table, so the `de_novo` rows are `not_applicable`. The rule stops when the delivered table holds none of the capture's barcodes, which would otherwise read as a table of `not_delivered`.
+
+**Older runs.** A run that did not keep `clusters_tmp.tsv` gives souporcell's rows with `clustering_cluster_id` and `clustering_differs` empty and `evidence_status` `missing_clusters_tmp`; the rule takes the file's path as a parameter, so it does not send souporcell back to run. A solve whose `clusters.tsv` is absent gives no rows.
+
+**Worked example**, on made-up ids, for souporcell. A capture with four clusters; troublet writes `unassigned` with assignment `3/1`, `singlet_posterior` 0.99998, `doublet_posterior` 0.62, `log_prob_singleton` -60.5 and `log_prob_doublet` -60.0. Demuxafy finds no vireo label that holds `pct_agreement` of the barcodes troublet left unassigned, so the delivered table writes the barcode as a souporcell doublet:
+
+| Column | Value |
+|---|---|
+| `method_status_raw`, `method_status` | `unassigned`, `unassigned` |
+| `best_cluster_id`, `runner_up_cluster_id` | `3`, `1` |
+| `prob_best`, `prob_doublet_max` | 0.99998, 0.62 |
+| `llr_doublet`, `llr_runner_up` | 0.5, 0.7 |
+| `pair_raw`, `pair_cluster_id_1`, `pair_cluster_id_2`, `pair_status` | `3/1`, `1`, `3`, `ok` |
+| `method_unassigned_reason` | `doublet_below_threshold` |
+| `clustering_cluster_id`, `clustering_differs` | `3`, `false` |
+| `method_delivered_status`, `method_delivered_individual_raw`, `delivered_recode` | `doublet`, `doublet`, `unassigned_written_doublet` |
+
+souporcell's clustering is sure of cluster 3, while troublet's pair (3, 1) fits better than cluster 3 by 0.5 log units, too little for a doublet call.
 
 ## `qc/<capture_id>/run.json`
 

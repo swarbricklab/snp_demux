@@ -148,20 +148,39 @@ QC_TABLES.append(
 # summed pair posterior, the pair rebuilt from the pair columns beside vireo's own
 # pair text, and a cause for each unassigned call. vireo always runs with as many
 # donors as its donor file holds, so its solve is known_genotypes.
-# Every input is a file a finished run keeps. The dictionary is ancient(): a
-# table added to it by another rule does not re-run this one.
+# souporcell's rows read troublet's clusters.tsv and souporcell's clusters_tmp.tsv
+# of each solve. The input names set the solve: the first run is known_genotypes
+# and the run under known/ de_novo. Each method's call is compared with the
+# delivered sample_barcode_assignments.tsv (only souporcell's first solve feeds
+# it). Every input is a file a run keeps. The clusters_tmp.tsv paths are params,
+# not inputs: a run made before the file was kept has none, and as an input it
+# would send souporcell, troublet and every later rule back to run. Troublet
+# reads the file, so a fresh run has it before this rule starts; without it the
+# two clustering columns are empty and evidence_status says so. The delivered
+# input brings the Demuxafy chain into this rule's DAG. On a run folder made by
+# this version, or with --rerun-triggers mtime, this rule is the only job
+# planned; under the default triggers a script rule upstream re-plans when its
+# script file is newer than its outputs, as after a fresh clone of the module.
+# The dictionary is ancient(): a table added to it by another rule does not
+# re-run this one.
 rule qc_calls:
     input:
         dictionary=ancient(QC_DICTIONARY),
         vireo_donor_ids=rules.relabel_vireo.output.donor_ids,
         vireo_prob_singlet=rules.relabel_vireo.output.prob_singlet,
         vireo_prob_doublet=rules.relabel_vireo.output.prob_doublet,
+        souporcell_known_genotypes_clusters=rules.souporcell_troublet.output.clusters,
+        souporcell_de_novo_clusters=rules.souporcell_troublet_known.output.clusters,
+        delivered=rules.wrangle_demuxafy_assignments.output.sample_barcode_assignments,
     output:
         table=qc_path("calls.demux.tsv.gz"),
     log:
         logs / "qc/{capture_id}/qc_calls.log",
     container:
         config["containers"]["vireosnp"]
+    params:
+        souporcell_known_genotypes_clusters_tmp=rules.souporcell_cluster.output.clusters_tmp,
+        souporcell_de_novo_clusters_tmp=rules.souporcell_cluster_known.output.clusters_tmp,
     script:
         "../scripts/qc_calls.py"
 

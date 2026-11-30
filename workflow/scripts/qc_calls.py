@@ -24,6 +24,22 @@ prob_doublet.tsv.gz header has n(n - 1) names over n(n - 1) / 2 value columns,
 and best_doublet names the k-th permutation, which is another pair for most
 barcodes. 0.5.9 names them from combinations. No pair is read from a name.
 
+souporcell's rows read, for each solve, troublet's clusters.tsv and souporcell's
+own clusters_tmp.tsv. The solve comes from the input's name (the rule names the
+first run's files known_genotypes and the files under known/ de_novo), never
+from a path, and each solve's cluster ids are its own. One row of clusters.tsv
+holds two models: singlet_posterior is a softmax over souporcell's clustering
+log-probabilities (the rows of clusters_tmp.tsv), while the assignment, the two
+log-probabilities and the clusterN scores are troublet's. troublet's own call is
+copied as it wrote it and never re-derived. A solve whose clusters.tsv is absent
+gives no rows; an absent clusters_tmp.tsv leaves the two clustering columns
+empty and says so in evidence_status.
+
+The delivered table, sample_barcode_assignments.tsv, holds one droplet type per
+method it combined (Vireo_DropletType, Souporcell_DropletType). Each method's
+own status is compared with that word, and the pair is named; Demuxafy's rule
+is not re-implemented. Only souporcell's first solve feeds the delivered table.
+
 Python 3.7 syntax, standard library only, so the script runs in the vireo and
 vireosnp images.
 """
@@ -60,6 +76,36 @@ UNASSIGNED_REASONS = (
     "two_donors_and_pair",
     "spread",
 )
+
+# souporcell, per solve: the solve and the prefix of its input names.
+SOLVES = (("known_genotypes", "souporcell_known_genotypes"), ("de_novo", "souporcell_de_novo"))
+# troublet's clusters.tsv: these columns, then cluster0, cluster1, ... (one score each).
+TROUBLET_COLUMNS = (
+    "barcode",
+    "status",
+    "assignment",
+    "singlet_posterior",
+    "doublet_posterior",
+    "log_prob_singleton",
+    "log_prob_doublet",
+)
+STATUS_WORDS = ("singlet", "doublet", "unassigned")
+PAIR_SEPARATOR = "/"  # troublet writes a pair as a/b, the better-fitting cluster first
+# troublet's singlet_posterior against the softmax of the clusters_tmp.tsv row,
+# recomputed here; a larger difference means another clustering run's file.
+POSTERIOR_TOLERANCE = 1e-9
+
+# The delivered table: its barcode column and each method's droplet type column.
+DELIVERED_BARCODE = "Barcode"
+DELIVERED_COLUMNS = (("vireo", "Vireo_DropletType"), ("souporcell", "Souporcell_DropletType"))
+# Each method's individual in the delivered table: a sample id, unassigned or doublet.
+DELIVERED_INDIVIDUAL = {"vireo": "Vireo_Individual_Assignment", "souporcell": "Souporcell_Individual_Assignment"}
+DELIVERED_SOLVE = "known_genotypes"  # the only solve that feeds the delivered vote
+# A method's own status and the delivered word, where they differ.
+RECODES = {
+    ("unassigned", "doublet"): "unassigned_written_doublet",
+    ("singlet", "doublet"): "singlet_written_doublet",
+}
 
 
 def _open_text(path):
@@ -167,27 +213,32 @@ def _read_donor_ids(path):
     return header, rows, doublet[0]
 
 
-class _ProbTable:
-    """A vireo probability table read row by row, in step with donor_ids.tsv,
-    which vireo writes in the same barcode order."""
+class _InStep:
+    """A table read row by row, in step with another table of the same tool run
+    that lists the same barcodes in the same order (partner). width is the number
+    of values after the barcode; header says whether the first line is a header."""
 
-    def __init__(self, path, width):
+    def __init__(self, path, width, partner, tool, header=True):
         self.path = path
         self.width = width
+        self.partner = partner
+        self.tool = tool
         self.handle = _open_text(path)
-        self.handle.readline()
-        self.line = 1
+        self.line = 0
+        if header:
+            self.handle.readline()
+            self.line = 1
 
     def next_row(self, cell):
         line = self.handle.readline()
         self.line += 1
         if not line:
-            raise ValueError("%s ends before barcode %s of donor_ids.tsv" % (self.path, cell))
+            raise ValueError("%s ends before barcode %s of %s" % (self.path, cell, self.partner))
         fields = _fields(line)
         if fields[0] != cell:
             raise ValueError(
-                "%s line %d holds barcode %s where donor_ids.tsv has %s: the tables are "
-                "not from one vireo run" % (self.path, self.line, fields[0], cell)
+                "%s line %d holds barcode %s where %s has %s: the tables are "
+                "not from one %s run" % (self.path, self.line, fields[0], self.partner, cell, self.tool)
             )
         if len(fields) != self.width + 1:
             raise ValueError(
@@ -200,7 +251,15 @@ class _ProbTable:
         extra = self.handle.readline()
         self.handle.close()
         if extra.strip("\r\n"):
-            raise ValueError("%s has more rows than the %d of donor_ids.tsv" % (self.path, n_rows))
+            raise ValueError("%s has more rows than the %d of %s" % (self.path, n_rows, self.partner))
+
+
+class _ProbTable(_InStep):
+    """A vireo probability table read row by row, in step with donor_ids.tsv,
+    which vireo writes in the same barcode order."""
+
+    def __init__(self, path, width):
+        _InStep.__init__(self, path, width, "donor_ids.tsv", "vireo")
 
 
 def _rank(values):
@@ -436,6 +495,287 @@ def _log_vireo(log, capture_id, rows, donors, form, doublet_column, missing):
         print("vireo %s: %s" % (column, text), file=log)
 
 
+def _is_file(path):
+    return path is not None and Path(str(path)).is_file()
+
+
+def _troublet_clusters(path):
+    """The cluster ids of troublet's clusters.tsv, from its header: the text after
+    "cluster" in cluster0, cluster1, ..., which is how troublet writes a cluster
+    in its assignment column."""
+    with _open_text(path) as handle:
+        header = _fields(handle.readline())
+    n = len(TROUBLET_COLUMNS)
+    names = header[n:]
+    if tuple(header[:n]) != TROUBLET_COLUMNS or not names or names != ["cluster%d" % i for i in range(len(names))]:
+        raise ValueError(
+            "%s: troublet's clusters.tsv has the columns %s, then cluster0, cluster1, ...; "
+            "its header is %s" % (path, ", ".join(TROUBLET_COLUMNS), header)
+        )
+    return [name[len("cluster"):] for name in names]
+
+
+def _softmax_top(losses):
+    """The largest share of a softmax over log-probabilities: troublet's
+    singlet_posterior from a row of clusters_tmp.tsv."""
+    top = max(losses)
+    return 1.0 / math.fsum(math.exp(x - top) for x in losses)
+
+
+def _side(cell, raw, assignment, pair, ls_text, ld_text, ids):
+    """Which side troublet's call sat on: "cluster" (its best cluster scored above
+    its best pair), "pair" (below) or "equal"; None when a score is not a number.
+    Raises ValueError when the row breaks troublet's rule: a singlet is written
+    as one cluster on the cluster side, a doublet as a/b on the pair side, and an
+    unassigned call in the form of its side."""
+    if pair is not None:
+        if len(pair) != 2 or pair[0] == pair[1] or not set(pair) <= set(ids):
+            raise ValueError("barcode %s: troublet's pair %r is not two of the clusters %s" % (cell, assignment, ids))
+    elif assignment not in ids:
+        raise ValueError("barcode %s: troublet's assignment %r is none of the clusters %s" % (cell, assignment, ids))
+    side = None
+    if ls_text and ld_text:
+        singleton, doublet = float(ls_text), float(ld_text)
+        side = "cluster" if singleton > doublet else ("equal" if singleton == doublet else "pair")
+    # troublet writes one cluster on the cluster side and a/b on the pair side,
+    # where an equal score falls.
+    form = "cluster" if pair is None else "pair"
+    if (
+        (side is not None and form != ("cluster" if side == "cluster" else "pair"))
+        or (raw == "singlet" and form != "cluster")
+        or (raw == "doublet" and form != "pair")
+    ):
+        raise ValueError(
+            "barcode %s: troublet's %s %r with log_prob_singleton %s and log_prob_doublet %s "
+            "does not follow troublet's rule" % (cell, raw, assignment, ls_text, ld_text)
+        )
+    return side
+
+
+def _troublet_row(capture_id, solve, fields, ids):
+    """One row of troublet's clusters.tsv as a row of the table, without the
+    clustering columns, and whether its values are all numbers."""
+    cell, raw, assignment = fields[0], fields[1], fields[2]
+    if raw not in STATUS_WORDS:
+        raise ValueError("barcode %s: troublet's status %r is none of %s" % (cell, raw, STATUS_WORDS))
+    sp_text, dp_text, ls_text, ld_text = [_number(t) for t in fields[3:7]]
+    score_texts = [_number(t) for t in fields[7:]]
+    pair = assignment.split(PAIR_SEPARATOR) if PAIR_SEPARATOR in assignment else None
+    side = _side(cell, raw, assignment, pair, ls_text, ld_text, ids)
+    r = {
+        "capture_id": capture_id,
+        "barcode": cell,
+        "demux_method": "souporcell",
+        "solve": solve,
+        "method_status_raw": raw,
+        "method_status": raw,
+        "method_cluster_id": assignment if raw == "singlet" else "",
+        "prob_best": sp_text,
+        "prob_doublet_max": dp_text,
+        "pair_status": "not_reported",
+    }
+    if ls_text and ld_text:
+        r["llr_doublet"] = float(ld_text) - float(ls_text)
+    if "" not in score_texts:
+        s = [float(t) for t in score_texts]
+        order = _rank(s)
+        best = _single_leader(s, range(len(s)))
+        if best is not None:
+            r["best_cluster_id"] = ids[best]
+            if len(s) >= 2:
+                runner_up = _single_leader(s, [i for i in range(len(s)) if i != best])
+                r["runner_up_cluster_id"] = "" if runner_up is None else ids[runner_up]
+        if len(s) >= 2:
+            r["llr_runner_up"] = s[order[0]] - s[order[1]]
+        # troublet's best cluster: its first largest score, which is log_prob_singleton.
+        if (ls_text and s[order[0]] != float(ls_text)) or (pair is None and assignment != ids[order[0]]):
+            raise ValueError(
+                "barcode %s: troublet's best cluster score or assignment is not the largest of "
+                "its cluster columns: the columns are not in troublet's order" % cell
+            )
+    if pair is not None:
+        r["pair_raw"] = assignment  # troublet's own pair text, the better-fitting cluster first
+        if side == "equal":
+            r["pair_status"] = "scores_equal"
+        else:
+            r["pair_status"] = "ok"
+            r["pair_cluster_id_1"], r["pair_cluster_id_2"] = _byte_order(pair[0], pair[1])
+    if raw == "unassigned" and side is not None:
+        r["method_unassigned_reason"] = {
+            "cluster": "singlet_below_threshold",
+            "pair": "doublet_below_threshold",
+            "equal": "scores_equal",
+        }[side]
+    finite = "" not in [sp_text, dp_text, ls_text, ld_text] + score_texts
+    return r, finite
+
+
+def souporcell_rows(capture_id, solve, clusters, clusters_tmp, log):
+    """troublet's rows of one souporcell solve.
+
+    clusters is troublet's clusters.tsv and clusters_tmp souporcell's
+    clusters_tmp.tsv of the same run. An absent clusters.tsv gives no rows. An
+    absent clusters_tmp.tsv leaves clustering_cluster_id and clustering_differs
+    empty, with evidence_status missing_clusters_tmp; troublet's call is still
+    written."""
+    if not _is_file(clusters):
+        print("%s souporcell %s: no clusters.tsv, so no rows" % (capture_id, solve), file=log)
+        return []
+    ids = _troublet_clusters(clusters)
+    tmp = None
+    if _is_file(clusters_tmp):
+        tmp = _InStep(clusters_tmp, len(ids) + 1, "clusters.tsv", "souporcell", header=False)
+    out, seen, mismatched = [], set(), 0
+    width = len(TROUBLET_COLUMNS) + len(ids)
+    with _open_text(clusters) as handle:
+        handle.readline()
+        for n, line in enumerate(handle, start=2):
+            if not line.strip("\r\n"):
+                continue
+            fields = _fields(line)
+            if len(fields) != width:
+                raise ValueError("%s line %d: %d fields for %d columns" % (clusters, n, len(fields), width))
+            if fields[0] in seen:
+                raise ValueError("%s: barcode %s is written twice" % (clusters, fields[0]))
+            seen.add(fields[0])
+            r, finite = _troublet_row(capture_id, solve, fields, ids)
+            evidence = "" if finite else "non_finite_value"
+            if tmp is None:
+                evidence = "missing_clusters_tmp"
+            else:
+                values = tmp.next_row(fields[0])
+                clustering, loss_texts = values[0], [_number(t) for t in values[1:]]
+                if clustering not in ids:
+                    raise ValueError(
+                        "%s: souporcell's cluster %r of %s is none of the clusters %s"
+                        % (clusters_tmp, clustering, fields[0], ids)
+                    )
+                r["clustering_cluster_id"] = clustering
+                if r.get("best_cluster_id"):
+                    r["clustering_differs"] = clustering != r["best_cluster_id"]
+                if "" in loss_texts:
+                    evidence = "non_finite_value"
+                elif r["prob_best"]:
+                    losses = [float(t) for t in loss_texts]
+                    if all(math.isfinite(x) for x in losses):
+                        if abs(_softmax_top(losses) - float(r["prob_best"])) > POSTERIOR_TOLERANCE:
+                            mismatched += 1
+            r["evidence_status"] = evidence or "ok"
+            out.append(r)
+    if tmp is not None:
+        tmp.close(len(out))
+    if mismatched:
+        raise ValueError(
+            "%d barcodes of %s have a singlet_posterior that is not the softmax of their row in "
+            "%s: the files are not from one souporcell run" % (mismatched, clusters, clusters_tmp)
+        )
+    _log_souporcell(log, capture_id, solve, out, ids, tmp is not None)
+    return out
+
+
+def _log_souporcell(log, capture_id, solve, rows, ids, have_tmp):
+    print("%s souporcell %s: %d barcodes, %d clusters" % (capture_id, solve, len(rows), len(ids)), file=log)
+    if not have_tmp:
+        print("souporcell %s: no clusters_tmp.tsv, so the clustering columns are empty" % solve, file=log)
+    for column in ("method_status", "pair_status", "method_unassigned_reason", "clustering_differs", "evidence_status"):
+        counts = Counter(qc_tables.fmt(r.get(column, "")) for r in rows)
+        text = ", ".join("%s %d" % (k or "(empty)", v) for k, v in sorted(counts.items()))
+        print("souporcell %s %s: %s" % (solve, column, text), file=log)
+
+
+def read_delivered(path, log):
+    """The delivered table: (calls, barcodes), with calls {method: {barcode:
+    (droplet type, individual)}} for each method whose droplet type column the
+    table holds (Demuxafy writes one for each tool in params.tools) and barcodes
+    the table's barcodes in file order; (None, []) when the table is absent. The
+    individual is the method's Individual_Assignment word, or None without that
+    column."""
+    if not _is_file(path):
+        print("delivered table: absent", file=log)
+        return None, []
+    with _open_text(path) as handle:
+        header = _fields(handle.readline())
+        if DELIVERED_BARCODE not in header:
+            raise ValueError("%s: no %s column in the header %s" % (path, DELIVERED_BARCODE, header))
+        b = header.index(DELIVERED_BARCODE)
+        columns = [
+            (m, header.index(c), header.index(DELIVERED_INDIVIDUAL[m]) if DELIVERED_INDIVIDUAL[m] in header else None)
+            for m, c in DELIVERED_COLUMNS
+            if c in header
+        ]
+        out, barcodes, seen = {m: {} for m, _, _ in columns}, [], set()
+        for n, line in enumerate(handle, start=2):
+            if not line.strip("\r\n"):
+                continue
+            fields = _fields(line)
+            if len(fields) != len(header):
+                raise ValueError("%s line %d: %d fields for %d columns" % (path, n, len(fields), len(header)))
+            if fields[b] in seen:
+                raise ValueError("%s: barcode %s is written twice" % (path, fields[b]))
+            seen.add(fields[b])
+            barcodes.append(fields[b])
+            for method, i, j in columns:
+                out[method][fields[b]] = (fields[i], None if j is None else fields[j])
+    found = [m for m, _, _ in columns]
+    absent = [m for m, _ in DELIVERED_COLUMNS if m not in found]
+    found_text, absent_text = ", ".join(found) or "no method", ", ".join(absent) or "no method"
+    text = "delivered table: %d barcodes; columns for %s; none for %s" % (len(barcodes), found_text, absent_text)
+    print(text, file=log)
+    return out, barcodes
+
+
+def check_delivered_barcodes(path, delivered_barcodes, rows):
+    """Stop when the delivered table has rows and holds none of the barcodes of the
+    rows it is compared with: the barcodes then do not match (a suffix, another
+    capture), and every row would read not_delivered."""
+    mine = [r["barcode"] for r in rows if r["solve"] == DELIVERED_SOLVE]
+    if delivered_barcodes and mine and set(mine).isdisjoint(delivered_barcodes):
+        raise ValueError(
+            "%s holds none of the capture's %d barcodes: its first barcode is %s, the methods' first is %s"
+            % (path, len(set(mine)), delivered_barcodes[0], mine[0])
+        )
+
+
+def delivered_columns(rows, method, delivered, log):
+    """Fill method_delivered_status, method_delivered_individual_raw and
+    delivered_recode on one method's rows, by comparing the method's own status
+    with the delivered droplet type for its barcode. delivered is the calls that
+    read_delivered returns. The individual is copied, never compared."""
+    calls = None if delivered is None else delivered.get(method)
+    other = Counter()
+    for r in rows:
+        status, individual = "", ""
+        if r["solve"] != DELIVERED_SOLVE:
+            recode = "not_applicable"
+        elif delivered is None:
+            recode = "delivered_table_missing"
+        elif calls is None:
+            recode = "method_not_delivered"
+        elif r["barcode"] not in calls:
+            recode = "not_delivered"
+        else:
+            word, individual = calls[r["barcode"]]
+            individual = "" if individual is None else individual
+            status = word if word in STATUS_WORDS else ""
+            if status and status == r["method_status"]:
+                recode = "as_called"
+            else:
+                recode = RECODES.get((r["method_status"], status), "other")
+            if recode == "other":
+                other[(r["method_status"], word)] += 1
+        r["method_delivered_status"] = status
+        r["method_delivered_individual_raw"] = individual
+        r["delivered_recode"] = recode
+    counts = Counter(r["delivered_recode"] for r in rows)
+    text = ", ".join("%s %d" % (k, v) for k, v in sorted(counts.items()))
+    print("%s delivered_recode: %s" % (method, text or "no rows"), file=log)
+    for (own, word), k in sorted(other.items()):
+        print("%s delivered_recode other: own %s, delivered %r: %d" % (method, own, word, k), file=log)
+    if calls is not None:
+        mine = set(r["barcode"] for r in rows if r["solve"] == DELIVERED_SOLVE)
+        print("%s: %d delivered barcodes with no row of the method" % (method, len(set(calls) - mine)), file=log)
+
+
 def complete(rows, header):
     """Rows with every header column, the ones a method does not fill empty."""
     out = []
@@ -452,9 +792,12 @@ def complete(rows, header):
 def run(capture_id, inputs, out, log):
     """Write the table of one capture and return its number of rows. inputs maps
     the rule's input names to paths: dictionary, vireo_donor_ids,
-    vireo_prob_singlet and vireo_prob_doublet."""
+    vireo_prob_singlet, vireo_prob_doublet, delivered, and for each solve of
+    SOLVES <prefix>_clusters and <prefix>_clusters_tmp. Every name but
+    dictionary and vireo_donor_ids may be absent or name a missing file."""
     dictionary = qc_tables.load_dictionary(inputs["dictionary"])
     header = qc_tables.table_spec(dictionary, TABLE)[0]
+    delivered, delivered_barcodes = read_delivered(inputs.get("delivered"), log)
     rows, _ = vireo_rows(
         capture_id,
         inputs["vireo_donor_ids"],
@@ -462,13 +805,24 @@ def run(capture_id, inputs, out, log):
         inputs.get("vireo_prob_doublet"),
         log,
     )
+    soup = []
+    for solve, prefix in SOLVES:
+        clusters, clusters_tmp = inputs.get(prefix + "_clusters"), inputs.get(prefix + "_clusters_tmp")
+        soup.extend(souporcell_rows(capture_id, solve, clusters, clusters_tmp, log))
+    check_delivered_barcodes(inputs.get("delivered"), delivered_barcodes, rows + soup)
+    delivered_columns(rows, "vireo", delivered, log)
+    delivered_columns(soup, "souporcell", delivered, log)
+    rows.extend(soup)
     n = qc_tables.write_table(out, TABLE, complete(rows, header), dictionary=dictionary)
     print("%s: %d rows written to %s" % (capture_id, n, out), file=log)
     return n
 
 
 def main(sm):
+    # The clusters_tmp.tsv paths come as params: a run made before the file was
+    # kept has none, and the script degrades instead of the rule re-running souporcell.
     inputs = {name: str(path) for name, path in sm.input.items()}
+    inputs.update({name: str(path) for name, path in sm.params.items() if name.endswith("_clusters_tmp")})
     with open(sm.log[0], "w") as log:
         run(sm.wildcards.capture_id, inputs, sm.output.table, log)
 
