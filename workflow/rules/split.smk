@@ -29,12 +29,16 @@ rule known_genotypes:
     shell:
         """
         # Intersect declared pool donors with the panel's actual samples (order
-        # preserved). strict-mode-safe: `|| true` swallows any grep SIGPIPE; the
-        # if/then keeps a not-found grep from aborting the loop under `set -e`.
-        avail=$(bcftools query -l {input.vcf}) || true
+        # preserved). The test is a whole-line literal match done by the shell
+        # itself. Snakemake runs this under `set -euo pipefail`, where
+        # `printf ... | grep -q` reads a present donor as absent whenever grep
+        # exits before printf has written its last line (printf dies of SIGPIPE
+        # and the pipeline fails), so no pipe is used. A failing bcftools query
+        # stops the rule.
+        avail=$(bcftools query -l {input.vcf})
         keep=""
         for d in $(echo {params.donor_ids} | tr ',' ' '); do
-            if printf '%s\\n' "$avail" | grep -qxF -- "$d"; then keep="$keep,$d"; fi
+            case $'\\n'"$avail"$'\\n' in *$'\\n'"$d"$'\\n'*) keep="$keep,$d" ;; esac
         done
         keep=${{keep#,}}
         echo "known_genotypes {wildcards.capture_id}: declared=[{params.donor_ids}] kept=[$keep]" >{log}

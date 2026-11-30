@@ -36,12 +36,14 @@ rule souporcell_cluster:
         # start at 0.5 at every site (no random start), so an ungenotyped donor
         # still gets a cluster.
         # NB: strict-mode-safe (snakemake wraps shell in `set -euo pipefail`).
-        # `|| true` swallows the SIGPIPE from grep -m1 closing the reader; the
-        # if/then keeps a not-found grep from aborting the loop.
+        # grep -m1 exits at the header line and zcat can then die of SIGPIPE;
+        # `|| true` keeps that from stopping the rule, and avail already holds
+        # the whole header line. Membership is tested by the shell itself, with
+        # no pipe, as in split.smk.
         avail=$( (zcat -f {input.variants} 2>/dev/null || cat {input.variants}) | grep -m1 '^#CHROM' | cut -f10- | tr '\t' '\n') || true
         names=""
         for d in $(echo {params.donors} | tr ',' ' '); do
-            if printf '%s\n' "$avail" | grep -qxF -- "$d"; then names="$names $d"; fi
+            case $'\\n'"$avail"$'\\n' in *$'\\n'"$d"$'\\n'*) names="$names $d" ;; esac
         done
         # souporcell pairs --known_genotypes records with matrix rows by ORDER
         # (record i -> row i) and says nothing when the counts differ. sc_pileup
