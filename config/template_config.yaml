@@ -35,6 +35,10 @@ outs:
   # Optional. Where the HTML reports are written.
   # Defaults to <root>/report if omitted.
   reports: reports/snp_demux
+  # Optional. Where the diagnostic tables are written: <qc>/<capture_id>/ per
+  # capture and cohort roll-ups in <qc>/. Defaults to <root>/qc if omitted, so it
+  # follows root unless set. workflow/schemas/qc_columns.tsv declares every table.
+  # qc: data/snp/demux/qc
 
 params:
   # Which per-cell demux tools to run. The pipeline runs, aggregates and

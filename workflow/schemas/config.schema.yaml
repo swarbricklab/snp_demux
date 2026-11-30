@@ -53,6 +53,11 @@ properties:
       reports:
         type: string
         description: Where HTML reports are written. Defaults to <outs.root>/report.
+      qc:
+        type: string
+        description: >-
+          Where the diagnostic tables are written: <qc>/<capture_id>/ per capture
+          and cohort roll-ups in <qc>/. Defaults to <outs.root>/qc.
     required: [root, logs]
     additionalProperties: false
   params:
