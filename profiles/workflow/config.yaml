@@ -187,9 +187,11 @@ set-resources:
     runtime: 10
     queue: normalsr
   qc_calls:
-    # Reads vireo's three call tables row by row (standard library only). Over
-    # 138 captures of up to 40,902 barcodes and 13 donors: at most 6.0 s of CPU
-    # and 182 MB peak memory.
+    # Reads vireo's three call tables, troublet's clusters.tsv and souporcell's
+    # clusters_tmp.tsv of both solves, and the delivered table (standard library
+    # only). Over 138 captures with one solve: at most 7.3 s of CPU and 334 MB
+    # peak memory; over nine captures with both solves, up to
+    # 36,759 barcodes: at most 10.1 s and 439 MB.
     threads: 1
     mem: "2GB"
     runtime: 20
