@@ -130,6 +130,22 @@ if SOUPORCELL_DENOVO_RESTARTS % SOUPORCELL_DENOVO_THREADS:
         )
     )
 
+# --- the run record (rules/qc.smk) -------------------------------------------
+# params.qc.on_identity_mismatch (default stop): what qc_input_digests and
+#   qc_run_record do when the input files of a capture disagree. stop fails the
+#   rule (under keep-going the other jobs still run and the run exits with an
+#   error); record writes the failure into run.json and lets the rule finish.
+# deps.pileup_run_record (default none): sc_pileup's run record of a capture, a
+#   format string on {capture_id}. With it, qc_run_record compares the panel and
+#   axis digests it records with the files read here.
+# consumer_commit (default ""): the commit of the repository that runs this
+#   module, copied into run.json; it leaves run_id unchanged.
+QC_ON_IDENTITY_MISMATCH = (config.get("params", {}).get("qc") or {}).get(
+    "on_identity_mismatch", "stop"
+)
+QC_PILEUP_RUN_RECORD = config["deps"].get("pileup_run_record")
+CONSUMER_COMMIT = config.get("consumer_commit", "")
+
 # --- sample sheet ------------------------------------------------------------
 # scripts/sample_sheet.py reads samples.csv with every id as text and checks it.
 # It is loaded by path so the unit tests import the same code.
@@ -425,6 +441,119 @@ def demuxafy_ref():
     return enabled_tools()[0].capitalize()
 
 
+# --- qc tables ---------------------------------------------------------------
+# Diagnostic tables under outs.qc (rules/qc.smk). Every table and column is
+# declared in workflow/schemas/qc_columns.tsv, and scripts write through
+# workflow/scripts/qc_tables.py.
+QC_DICTIONARY = Path(workflow.basedir) / "schemas" / "qc_columns.tsv"
+
+# The per-capture tables, in the order their blocks appear in rules/qc.smk.
+# Each entry:
+#   name    file name under <outs.qc>/{capture_id}/
+#   rule    the rule that writes it
+#   domain  the set of units it covers (a barcode domain, or the unit's list)
+# Read QC_TABLES only inside an input function or a lambda: rules/qc.smk appends to it after this file is parsed.
+QC_TABLES = []
+
+
+def qc_path(name):
+    """Path of a per-capture file under outs.qc."""
+    return qc_dir / "{capture_id}" / name
+
+
+# The run record, qc/{capture_id}/run.json (rules/qc.smk): the helpers of rules
+# qc_input_digests and qc_run_record.
+def qc_run_parameters():
+    """The resolved parameters the rules use, and the genotype field the tools
+    read. consumer_commit and params.qc are left out: neither changes an output."""
+    p = config["params"]
+    return {
+        "tools": enabled_tools(),
+        "genotype_field": "GT",
+        "demuxlet": {k: p["demuxlet"][k] for k in ("coeff", "offset")},
+        "demuxafy": {
+            k: p["demuxafy"][k]
+            for k in (
+                "freemuxlet_correlation_limit",
+                "souporcell_correlation_limit",
+                "pct_agreement",
+            )
+        },
+        "souporcell": {
+            "min_ref": p["souporcell"]["min_ref"],
+            "min_alt": p["souporcell"]["min_alt"],
+            "ploidy": p["souporcell"]["ploidy"],
+            "restarts": SOUPORCELL_DENOVO_RESTARTS,
+            "seed": SOUPORCELL_SEED,
+            "denovo_threads": SOUPORCELL_DENOVO_THREADS,
+        },
+        "vireo": {"call_ambient": VIREO_CALL_AMBIENT, "seed": VIREO_SEED},
+        "hierarchical": {k: hier_param(k) for k in HIERARCHICAL_DEFAULTS},
+        "present_absent": dict(p.get("present_absent", {})),
+        "doublet": {
+            "rate_per_1k": dict(
+                p.get("doublet", {}).get("rate_per_1k", _DOUBLET_RATE_DEFAULTS)
+            ),
+            "default_chip": str(p.get("doublet", {}).get("default_chip", "standard")),
+        },
+    }
+
+
+def qc_table_files(wildcards):
+    """The capture's file of each table in QC_TABLES, in registry order."""
+    return [str(qc_dir / wildcards.capture_id / t["name"]) for t in QC_TABLES]
+
+
+def qc_pileup_record(wildcards):
+    """sc_pileup's run record of the capture (deps.pileup_run_record), or none."""
+    if not QC_PILEUP_RUN_RECORD:
+        return []
+    return QC_PILEUP_RUN_RECORD.format(capture_id=wildcards.capture_id)
+
+
+def qc_popscle_files(wildcards):
+    """popscle's pileup when demuxlet or freemuxlet runs, else none."""
+    if not (tool_enabled("demuxlet") or tool_enabled("freemuxlet")):
+        return []
+    parts = ("pileup.var.gz", "pileup.cel.gz", "pileup.plp.gz", "pileup.umi.gz")
+    return [pileup_path("popscle", p)(wildcards) for p in parts]
+
+
+def qc_capture_row(wildcards):
+    """The capture's row of captures.csv: its columns, capture_id first, and values."""
+    row = captures.loc[wildcards.capture_id]
+    values = ["" if pd.isna(v) else str(v) for v in row.tolist()]
+    return {
+        "columns": ["capture_id"] + [str(c) for c in captures.columns],
+        "values": [wildcards.capture_id] + values,
+    }
+
+
+def qc_sheet_rows(wildcards):
+    """The sample sheet's rows of the capture: capture_id, sample_id, donor_id."""
+    return [
+        [str(r["capture_id"]), str(r["sample_id"]), str(r["donor_id"])]
+        for r in _sheet_rows
+        if str(r["capture_id"]) == wildcards.capture_id
+    ]
+
+
+# The souporcell solves. Each role is set here, from the rule that writes the
+# solve's clusters.tsv, never read from a path: the first run starts from the
+# donors' genotypes and runs one solve; the run under known/ is de novo.
+QC_SOLVES = {
+    "souporcell": {
+        "known_genotypes": {"rule": "souporcell_troublet"},
+        "de_novo": {
+            "rule": "souporcell_troublet_known",
+            "restarts": SOUPORCELL_DENOVO_RESTARTS,
+            "seed": SOUPORCELL_SEED,
+            "threads": SOUPORCELL_DENOVO_THREADS,
+        },
+    }
+}
+
+
 # --- report helpers --------------------------------------------------------------
 def freemuxlet_corr_fig(wildcards):
     """Path to the freemuxlet reference-cluster correlation plot for the capture
@@ -467,6 +596,7 @@ def rule_all_targets():
         rules.aggregate_diagnostics.output.checkpoint_file,
         rules.aggregate_present_absent.output.checkpoint_file,
         rules.aggregate_negative_test.output.checkpoint_file,
+        rules.aggregate_qc.output.checkpoint_file,
         out_dir / "assignment/report/all_singlets_stats_full.tsv",
         out_dir / "assignment/report/all_cells_stats_full.tsv",
         out_dir / "assignment/report/combined_results.tsv",

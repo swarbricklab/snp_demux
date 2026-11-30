@@ -43,6 +43,13 @@ properties:
       vcf:
         type: string
         description: Legacy cohort donor VCF; retained for reference, unused by the current rules.
+      pileup_run_record:
+        type: string
+        description: >-
+          Optional. sc_pileup's run record of a capture (run.json), as a Python
+          format string on {capture_id}. qc_run_record then compares its panel
+          and axis digests with the files read here; without it those comparisons
+          are reconstructed or not verifiable.
     required: [samples, captures, pileup_root]
     additionalProperties: false
   outs:
@@ -149,6 +156,20 @@ properties:
           k_sites: {type: integer, minimum: 1, description: A cell needs at least this many private-alt sites to count as evidence.}
           min_cells: {type: integer, minimum: 1, description: At least this many evidence cells gives "present".}
         additionalProperties: false
+      qc:
+        type: object
+        description: >-
+          Optional. The run record and its checks of the input files
+          (rules/qc.smk). Default: on_identity_mismatch stop.
+        properties:
+          on_identity_mismatch:
+            type: string
+            enum: [stop, record]
+            description: >-
+              stop fails the run-record rule when the input files of a capture
+              disagree; record writes the failure into qc/<capture_id>/run.json
+              and lets the rule finish.
+        additionalProperties: false
       doublet:
         type: object
         description: >-
@@ -188,4 +209,9 @@ properties:
       demuxafy: {type: string}
     required: [bcftools, popscle, vireo, vireosnp, souporcell, r, demuxafy]
     additionalProperties: false
+  consumer_commit:
+    type: string
+    description: >-
+      Optional. The commit of the repository that runs this module, copied into
+      qc/<capture_id>/run.json. Quote it in YAML, so a commit of digits stays text.
 required: [deps, outs, params, ref, containers]
