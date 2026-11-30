@@ -233,6 +233,12 @@ The de novo solve's rows keep troublet's counts, vireo's view of their singlets 
 
 A status of `unavailable_in_source_run` or `no_cluster_map` marks a missing or 0-byte input. A Snakemake run rebuilds a missing input before the rule runs, so these arise from an empty file or when the collector is run on an older run's files outside the workflow.
 
+### `donors.demux.tsv`
+
+One row per donor of a capture (rule `qc_donors`), keyed by `capture_id` and `donor_id`: every donor the capture's sheet rows list, with or without a genotype column in the panel, and every donor that the panel or a call set names without a sheet row (`in_roster` is `false` there). Each count is named `n_<what>_<call set>` and is counted on its own, with a status per source: vireo's calls, the consensus's tiers, the delivered singlets, and the `known_genotypes` clusters under each name. A donor with calls and no cluster under its consensus name has `n_clusters_consensus_name` 0. `n_clusters_vireo_best` counts the clusters a donor leads by vireo's best donor, at any size or share; the clusters table's `n_singlets` and `share_singlets_vireo_best` say what each cluster holds. The table writes counts only, and no class such as absent or split.
+
+Where delivered singlets carry a sample label that no sheet row of the capture lists, as when the sheet changed after the run, a roster donor's `n_singlets_delivered` is kept as a lower bound (`lower_bound_sample_not_in_sheet`) and a donor without a sheet row is left empty (`sample_not_in_sheet`), since the label may be its own.
+
 ## `qc/<capture_id>/run.json`
 
 The record of one capture's run: what it read, how it ran and what it wrote under `qc/`. Rule `qc_input_digests` reads the capture's input files and writes `qc/<capture_id>/input_digests.tsv`, one `key` and `value` line per fact. Rule `qc_run_record` writes `run.json` from it. `rule all` requests both for every capture (through `qc/all.done`), so the checks run in every run.

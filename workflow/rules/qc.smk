@@ -232,3 +232,40 @@ rule qc_clusters:
 QC_TABLES.append(
     {"name": "clusters.demux.tsv", "rule": "qc_clusters", "domain": "clusters"}
 )
+
+
+# ----------------------------------
+# donors.demux.tsv: every donor of the capture and where it shows up
+# ----------------------------------
+# One row per donor the capture's sheet rows list, with or without a genotype
+# column in the panel, and per donor that the panel or a call set names without a
+# sheet row. Membership of the roster and of the panel's sample columns, then
+# counts from each call set with its own status: vireo's calls, the consensus's
+# tiers, the delivered singlets, and the clusters of one souporcell solve under
+# each name (from clusters.demux.tsv). Counts only, no cut point or class label.
+# Every input is a file a finished run keeps. The dictionary is ancient(): a
+# table added to it by another rule does not re-run this one.
+rule qc_donors:
+    input:
+        samples=config["deps"]["samples"],
+        panel=panel_vcf(),
+        vireo=rules.relabel_vireo.output.donor_ids,
+        consensus=rules.hierarchical_consensus.output.hier,
+        delivered=rules.wrangle_demuxafy_assignments.output.cell_assignment,
+        clusters=rules.qc_clusters.output.table,
+        dictionary=ancient(QC_DICTIONARY),
+    output:
+        table=qc_path("donors.demux.tsv"),
+    log:
+        logs / "qc/{capture_id}/qc_donors.log",
+    container:
+        config["containers"]["vireosnp"]
+    params:
+        # The solve of clusters.demux.tsv whose clusters are counted: the one that
+        # feeds Demuxafy's vote and the cluster names.
+        solve="known_genotypes",
+    script:
+        "../scripts/qc_donors.py"
+
+
+QC_TABLES.append({"name": "donors.demux.tsv", "rule": "qc_donors", "domain": "donors"})
