@@ -45,6 +45,8 @@ rule hierarchical_consensus:
         sex_joined=rules.join_sex.output.sex_joined,
     output:
         hier=out_dir / "assignment/{capture_id}/hierarchical_consensus.tsv",
+        # the cluster -> donor recovery map behind the recovered tier (diagnostic)
+        clusters=out_dir / "assignment/{capture_id}/hierarchical_clusters.tsv",
     log:
         logs / "assignment/{capture_id}/hierarchical_consensus.log",
     conda:

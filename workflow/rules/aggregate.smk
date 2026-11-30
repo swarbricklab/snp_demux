@@ -134,10 +134,16 @@ rule aggregate_hier:
     """
     Sentinel for the hierarchical (sex-aware) consensus branch, run alongside
     demuxafy. Collects the per-capture hierarchical_consensus.tsv tables.
+    It also asks for each capture's hierarchical_clusters.tsv, so a run over an
+    existing output tree writes the cluster map under any rerun trigger.
     """
     input:
         expand(
             out_dir / "assignment/{capture_id}/hierarchical_consensus.tsv",
+            capture_id=captures.index.tolist(),
+        ),
+        expand(
+            out_dir / "assignment/{capture_id}/hierarchical_clusters.tsv",
             capture_id=captures.index.tolist(),
         ),
     output:
