@@ -196,3 +196,11 @@ set-resources:
     mem: "2GB"
     runtime: 20
     queue: normalsr
+  qc_clusters:
+    # Standard library; reads each input table once. Over 147 captures in one
+    # job: a median of 0.43 and at most 1.8 CPU-s per capture, and
+    # 0.25 GB peak RSS for the whole loop.
+    threads: 1
+    mem: "2GB"
+    runtime: 20
+    queue: normalsr

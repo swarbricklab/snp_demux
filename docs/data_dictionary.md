@@ -213,6 +213,26 @@ The table holds each method's own call, as the method wrote it, with the evidenc
 
 souporcell's clustering is sure of cluster 3, while troublet's pair (3, 1) fits better than cluster 3 by 0.5 log units, too little for a doublet call.
 
+### `clusters.demux.tsv`
+
+One row per souporcell cluster of each solve (rule `qc_clusters`), keyed by `capture_id`, `demux_method`, `solve` and `cluster_id`. Each solve has a row for every cluster it was asked for, an empty cluster included. The two solves are separate identities: cluster `0` of `de_novo` is not cluster `0` of `known_genotypes`.
+
+Only the `known_genotypes` solve feeds Demuxafy's vote and the cluster names, so its rows carry three names for the cluster:
+
+| Name | Where it comes from | What reads it |
+|---|---|---|
+| `consensus_donor_id` | The donor the hierarchical consensus gives the cluster's recovered cells: by elimination where the cluster's annotated donor has no genotypes (then every troublet singlet of the cluster takes it), otherwise the cluster map's `recovery_donor` | The `recovered` tier of `hierarchical_consensus.tsv` |
+| `annotate_donor_id` | `annotate.py`'s genotype match: the one-to-one match, the donor without genotypes for the cluster left over, or a rename by its drop-out check | The consensus's by-elimination override and its `annotate_majority` fallback; the delivered `Souporcell_vireosnp_*` columns |
+| `demuxafy_donor_id` | Demuxafy's table, which names a cluster after the vireo call holding at least `pct_agreement` of its rows; `demuxafy_individual_raw` keeps Demuxafy's own word, which can be `unassigned` or `doublet` | The delivered vote |
+
+A confident vireo singlet keeps vireo's own donor in the consensus, so a cluster's consensus singlets can carry other donors than its name (`n_consensus_singlets_other_donor`).
+
+Each name has a share beside it, `share_singlets_vireo_<name>_name`: the share of the cluster's troublet singlets whose vireo `best_singlet` is that donor. It measures agreement between the name and vireo, not truth. A doublet's `best_singlet` is one of its two donors, so read it beside `share_singlets_vireo_doublet`: vireo's best donor can agree with a name for most of a cluster whose singlets vireo mostly calls doublets. The table writes values only, and no class such as clean or split.
+
+The de novo solve's rows keep troublet's counts, vireo's view of their singlets and the agreement with the other solve. Their name columns are empty with the status `not_applicable`.
+
+A status of `unavailable_in_source_run` or `no_cluster_map` marks a missing or 0-byte input. A Snakemake run rebuilds a missing input before the rule runs, so these arise from an empty file or when the collector is run on an older run's files outside the workflow.
+
 ## `qc/<capture_id>/run.json`
 
 The record of one capture's run: what it read, how it ran and what it wrote under `qc/`. Rule `qc_input_digests` reads the capture's input files and writes `qc/<capture_id>/input_digests.tsv`, one `key` and `value` line per fact. Rule `qc_run_record` writes `run.json` from it. `rule all` requests both for every capture (through `qc/all.done`), so the checks run in every run.
