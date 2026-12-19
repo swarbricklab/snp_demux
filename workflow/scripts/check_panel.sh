@@ -10,8 +10,21 @@
 # fallbacks to positional args also let it be run standalone:
 #   check_panel.sh <panel.vcf.gz> <report.txt>
 set -euo pipefail
+
+# Snakemake's `script:` directive declares these as associative arrays. When the
+# script is run standalone they do not exist, and bash then reads `[vcf]` as an
+# ARITHMETIC subscript -- evaluating the bare word `vcf` as a variable -- which
+# trips `set -u` with "vcf: unbound variable" before the `:-` fallback is ever
+# reached. Declaring them empty first makes the subscript associative, so the
+# documented positional form works. A declare -A on an array Snakemake already
+# populated is a no-op and keeps its contents.
+declare -p snakemake_input  >/dev/null 2>&1 || declare -A snakemake_input=()
+declare -p snakemake_output >/dev/null 2>&1 || declare -A snakemake_output=()
+
 VCF="${snakemake_input[vcf]:-${1:-}}"
 REPORT="${snakemake_output[report]:-${2:-}}"
+[ -n "$VCF" ] && [ -n "$REPORT" ] || {
+  echo "usage: check_panel.sh <panel.vcf.gz> <report.txt>" >&2; exit 2; }
 : > "$REPORT"
 log() { echo "$@" | tee -a "$REPORT"; }
 fail=0
